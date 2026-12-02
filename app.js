@@ -64,9 +64,29 @@ function normalizeEx(x) {
     if (m) x.name = m[1];
     x.side = !!m;
   }
+  /* 예전: 세트 수 + 횟수 + 무게 하나 → 세트마다 {횟수, 무게} 목록 */
+  if (!Array.isArray(x.sets)) {
+    const n = Math.min(20, Math.max(1, parseInt(x.sets, 10) || 1));
+    const reps = String(x.reps ?? '').trim(), weight = String(x.weight ?? '').trim();
+    x.sets = reps || weight || parseInt(x.sets, 10) ? Array.from({ length: n }, () => ({ reps, weight })) : [];
+  }
+  delete x.reps; delete x.weight;
   return x;
 }
-const weightText = x => x.weight ? `${x.weight}${x.unit || 'kg'}` : '';
+/* "35kg × 20회 × 3세트" 또는 "20회 35kg, 15회 40kg, …" */
+function setsText(x) {
+  const u = x.unit || 'kg';
+  const s = (x.sets || []).filter(t => t.reps || t.weight);
+  if (!s.length) return '';
+  const one = t => [t.weight ? t.weight + u : '', t.reps ? t.reps + '회' : ''].filter(Boolean).join(' × ');
+  /* 연달아 같은 세트는 묶는다: 20lb × 12회 × 2세트, 30lb × 6회 */
+  const groups = [];
+  for (const t of s) {
+    const g = groups[groups.length - 1];
+    if (g && g.t.reps === t.reps && g.t.weight === t.weight) g.n++; else groups.push({ t, n: 1 });
+  }
+  return groups.map(g => one(g.t) + (g.n > 1 ? ` × ${g.n}세트` : '')).join(', ');
+}
 async function loadAll() { records = (await p(os('readonly').getAll())).map(normalize); }
 async function saveRecord(r) { await p(os('readwrite').put(r)); await loadAll(); }
 async function deleteRecord(id) { await p(os('readwrite').delete(id)); await loadAll(); }
@@ -176,8 +196,8 @@ function recordHtml(r) {
   if (r.description) body += `<pre>${esc(r.description)}</pre>`;
   if (r.result) body += `<div>기록: <strong>${esc(r.result)}</strong></div>`;
   if (r.exercises?.length) {
-    body += '<table><tr><th>기구/종목</th><th>세트</th><th>횟수</th><th>무게</th></tr>' +
-      r.exercises.map(x => `<tr><td>${esc(x.name)}${x.side ? ' <span class="side-tag">한쪽씩</span>' : ''}</td><td>${esc(x.sets)}</td><td>${esc(x.reps)}</td><td>${esc(weightText(x))}</td></tr>`).join('') + '</table>';
+    body += '<div class="ex-sum">' + r.exercises.map(x =>
+      `<div><b>${esc(x.name)}</b>${x.side ? ' <span class="side-tag">한쪽씩</span>' : ''}<span class="muted">${esc(setsText(x))}</span></div>`).join('') + '</div>';
   }
   if (r.memo) body += `<pre class="muted">${esc(r.memo)}</pre>`;
   const photos = (r.photos || []).map(b => `<div class="thumb"><img src="${blobUrl(b)}" alt="운동 사진"></div>`).join('');
@@ -229,27 +249,56 @@ const DEFAULT_EQUIP = ['벤치프레스', '인클라인 벤치프레스', '스�
 const equipList = () => (store('equip') ? JSON.parse(store('equip')) : DEFAULT_EQUIP);
 function renderEquipDatalist() { $('#equipList').innerHTML = equipList().map(e => `<option value="${esc(e)}">`).join(''); }
 
+const setRowHtml = (t = {}, unit) => `<div class="set-row">
+  <span class="set-no"></span>
+  <input class="s-weight" inputmode="decimal" placeholder="무게" value="${esc(t.weight || '')}"><span class="u">${unit}</span>
+  <input class="s-reps" inputmode="numeric" placeholder="횟수" value="${esc(t.reps || '')}"><span class="u">회</span>
+  <button type="button" class="set-rm" aria-label="세트 삭제">−</button></div>`;
+function renumberSets(row) {
+  $$('.set-row', row).forEach((s, i) => { $('.set-no', s).textContent = `${i + 1}세트`; });
+}
 function addExRow(x = {}) {
   const unit = x.unit || store('lastUnit') || 'kg';
+  const sets = x.sets?.length ? x.sets : [{}];
   $('#exList').insertAdjacentHTML('beforeend', `<div class="ex-row">
     <div class="ex-top">
       <span class="handle" title="끌어서 순서 바꾸기" aria-label="끌어서 순서 바꾸기">⠿</span>
       <div class="ac"><input class="ex-name" placeholder="기구/종목 검색: 벤치, ㅂㅊ" autocomplete="off" value="${esc(x.name || '')}"><ul class="ac-list" hidden></ul></div>
-      <button type="button" class="rm" aria-label="삭제">✕</button>
+      <button type="button" class="rm" aria-label="종목 삭제">✕</button>
     </div>
-    <div class="ex-bot">
-      <label>세트<input class="ex-sets" inputmode="numeric" value="${esc(x.sets || '')}"></label>
-      <label>횟수<input class="ex-reps" inputmode="numeric" value="${esc(x.reps || '')}"></label>
-      <label>무게<span class="w-wrap"><input class="ex-weight" inputmode="decimal" value="${esc(x.weight || '')}"><button type="button" class="unit" data-unit="${unit}">${unit}</button></span></label>
+    <div class="set-list">${sets.map(t => setRowHtml(t, unit)).join('')}</div>
+    <div class="ex-foot">
+      <button type="button" class="btn sm add-set">+ 세트</button>
+      <button type="button" class="unit" data-unit="${unit}" title="kg/lb 바꾸기">${unit}</button>
       <button type="button" class="side-chip${x.side ? ' on' : ''}" aria-pressed="${!!x.side}">한쪽씩</button>
     </div></div>`);
+  renumberSets($('#exList').lastElementChild);
 }
 $('#addEx').onclick = () => { addExRow(); $$('#exList .ex-name').pop().focus(); };
 
-/* kg ↔ lb, 한쪽씩 켜고 끄기 */
+/* 세트 추가(바로 앞 세트 값 복사)·삭제, kg ↔ lb, 한쪽씩 */
 $('#exList').addEventListener('click', e => {
+  const row = e.target.closest('.ex-row'); if (!row) return;
+  if (e.target.closest('.add-set')) {
+    const last = $$('.set-row', row).pop();
+    const unit = $('.unit', row).dataset.unit;
+    $('.set-list', row).insertAdjacentHTML('beforeend', setRowHtml(last ? { weight: $('.s-weight', last).value, reps: $('.s-reps', last).value } : {}, unit));
+    renumberSets(row);
+    const w = $$('.s-weight', row).pop(); w.focus(); w.select();
+    return;
+  }
+  if (e.target.closest('.set-rm')) {
+    if ($$('.set-row', row).length > 1) e.target.closest('.set-row').remove();
+    else $$('input', e.target.closest('.set-row')).forEach(i => i.value = '');
+    renumberSets(row);
+    return;
+  }
   const u = e.target.closest('.unit');
-  if (u) { const v = u.dataset.unit === 'kg' ? 'lb' : 'kg'; u.dataset.unit = v; u.textContent = v; store('lastUnit', v); return; }
+  if (u) {
+    const v = u.dataset.unit === 'kg' ? 'lb' : 'kg'; u.dataset.unit = v; u.textContent = v; store('lastUnit', v);
+    $$('.s-weight + .u', row).forEach(s => s.textContent = v);
+    return;
+  }
   const s = e.target.closest('.side-chip');
   if (s) { s.classList.toggle('on'); s.setAttribute('aria-pressed', s.classList.contains('on')); }
 });
@@ -311,7 +360,7 @@ function pickSuggest(li) {
   const input = li.closest('.ac').querySelector('input');
   input.value = li.dataset.v;
   hideSuggest(li.parentElement);
-  input.closest('.ex-row').querySelector('.ex-sets').focus();
+  input.closest('.ex-row').querySelector('.s-weight').focus();
 }
 $('#exList').addEventListener('focusin', e => { if (e.target.classList.contains('ex-name')) showSuggest(e.target); });
 $('#exList').addEventListener('input', e => { if (e.target.classList.contains('ex-name')) showSuggest(e.target); });
@@ -392,9 +441,10 @@ $('#recForm').onsubmit = async e => {
     description: $('#fDesc').value.trim(),
     result: $('#fResult').value.trim(),
     exercises: $$('#exList .ex-row').map(row => normalizeEx({
-      name: $('.ex-name', row).value.trim(), sets: $('.ex-sets', row).value.trim(),
-      reps: $('.ex-reps', row).value.trim(), weight: $('.ex-weight', row).value.trim(),
+      name: $('.ex-name', row).value.trim(),
       unit: $('.unit', row).dataset.unit, side: $('.side-chip', row).classList.contains('on'),
+      sets: $$('.set-row', row).map(s => ({ weight: $('.s-weight', s).value.trim(), reps: $('.s-reps', s).value.trim() }))
+        .filter(t => t.weight || t.reps),
     })).filter(x => x.name),
     memo: $('#fMemo').value.trim(),
     photos: formPhotos,
@@ -667,7 +717,7 @@ function eventBody(r) {
   const lines = [];
   if (r.description) lines.push(r.description);
   if (r.result) lines.push('', `기록: ${r.result}`);
-  if (r.exercises?.length) lines.push('', ...r.exercises.map(x => `${x.name}${x.side ? ' (한쪽씩)' : ''}  ${x.sets || '-'}세트 × ${x.reps || '-'}회${x.weight ? ' @ ' + weightText(x) : ''}`));
+  if (r.exercises?.length) lines.push('', ...r.exercises.map(x => `${x.name}${x.side ? ' (한쪽씩)' : ''}${setsText(x) ? '  ' + setsText(x) : ''}`));
   if (r.memo) lines.push('', '메모: ' + r.memo);
   if (r.photos?.length) lines.push('', `📷 사진 ${r.photos.length}장 (앱에 저장됨)`);
   return {
