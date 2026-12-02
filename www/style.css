@@ -2,13 +2,25 @@
   --bg: #f3f4f6; --card: #fff; --text: #111827; --muted: #6b7280; --line: #e5e7eb;
   --primary: #111827; --primary-text: #fff;
   --cf: #f97316; --gym: #3b82f6; --g: #9ca3af; --today: #fef3c7; --sel: #111827;
+  color-scheme: light;
+}
+/* 다크: 직접 고른 경우 + "시스템"일 때 휴대폰이 다크면 */
+:root[data-theme="dark"] {
+  --bg: #0b0f17; --card: #161b26; --text: #e5e7eb; --muted: #9ca3af; --line: #2a3140;
+  --primary: #f3f4f6; --primary-text: #111827; --today: #3a2f12; --sel: #f3f4f6;
+  color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0b0f17; --card: #161b26; --text: #e5e7eb; --muted: #9ca3af; --line: #2a3140;
     --primary: #f3f4f6; --primary-text: #111827; --today: #3a2f12; --sel: #f3f4f6;
+    color-scheme: dark;
   }
 }
+body, .card, .topbar, .tabbar, input, select, textarea { transition: background-color .2s, color .2s, border-color .2s; }
+.top-actions { display: flex; align-items: center; gap: 6px; }
+.theme-btn { font-size: 1.2rem; width: 36px; height: 36px; }
+.seg.three { grid-template-columns: repeat(3, 1fr); }
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg); color: var(--text);

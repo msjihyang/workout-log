@@ -12,11 +12,18 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="운동기록">
   <link rel="stylesheet" href="style.css">
+  <script>
+    /* 화면이 그려지기 전에 테마를 먼저 적용 (깜빡임 방지) */
+    try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
 </head>
 <body>
   <header class="topbar">
     <h1>운동 기록</h1>
-    <span id="gStatusBadge" class="badge off">구글 미연결</span>
+    <div class="top-actions">
+      <span id="gStatusBadge" class="badge off">구글 미연결</span>
+      <button class="icon-btn theme-btn" id="themeToggle" aria-label="다크/라이트 모드 전환">🌙</button>
+    </div>
   </header>
 
   <main>
@@ -33,8 +40,7 @@
         </div>
         <div class="cal-grid" id="calGrid"></div>
         <div class="legend">
-          <span><i class="dot cf"></i>크로스핏</span>
-          <span><i class="dot gym"></i>헬스</span>
+          <span><i class="dot cf"></i>운동</span>
           <span><i class="dot g"></i>구글 일정</span>
         </div>
       </div>
@@ -56,30 +62,12 @@
 
         <label>날짜<input type="date" id="fDate" required></label>
 
-        <div class="seg" role="radiogroup">
-          <button type="button" class="seg-btn active" data-type="crossfit">크로스핏 WOD</button>
-          <button type="button" class="seg-btn" data-type="gym">헬스</button>
-        </div>
+        <label>제목<input id="fTitle" placeholder="예: Fran, 오늘의 와드, 하체 데이"></label>
+        <label>운동 내용<textarea id="fDesc" rows="4" placeholder="21-15-9&#10;Thruster 43kg&#10;Pull-up"></textarea></label>
+        <label>기록<input id="fResult" placeholder="예: 5:32 / 7R+12 / Rx"></label>
 
-        <div id="cfFields">
-          <label>WOD 이름<input id="fWodName" placeholder="예: Fran, Murph, 오늘의 와드"></label>
-          <label>형식
-            <select id="fWodFormat">
-              <option>For Time</option><option>AMRAP</option><option>EMOM</option>
-              <option>Strength</option><option>Chipper</option><option>기타</option>
-            </select>
-          </label>
-          <label>와드 내용<textarea id="fWodDesc" rows="4" placeholder="21-15-9&#10;Thruster 43kg&#10;Pull-up"></textarea></label>
-          <div class="two">
-            <label>기록<input id="fWodResult" placeholder="예: 5:32 / 7R+12"></label>
-            <label>강도
-              <select id="fWodScale"><option>Rx</option><option>Scaled</option><option>Rx+</option></select>
-            </label>
-          </div>
-        </div>
-
-        <div id="gymFields" hidden>
-          <div class="row-between"><strong>기구 / 종목</strong><button type="button" class="btn sm" id="addEx">+ 종목 추가</button></div>
+        <div>
+          <div class="row-between"><strong>기구 / 종목 <span class="muted">(선택)</span></strong><button type="button" class="btn sm" id="addEx">+ 종목 추가</button></div>
           <div id="exList"></div>
           <datalist id="equipList"></datalist>
         </div>
@@ -133,6 +121,15 @@
 
     <!-- 설정 -->
     <section id="view-settings" class="view">
+      <div class="card">
+        <h2>화면 모드</h2>
+        <div class="seg three" id="themeSeg">
+          <button type="button" class="seg-btn" data-theme-opt="system">시스템</button>
+          <button type="button" class="seg-btn" data-theme-opt="light">☀️ 라이트</button>
+          <button type="button" class="seg-btn" data-theme-opt="dark">🌙 다크</button>
+        </div>
+        <p class="muted">"시스템"은 휴대폰의 다크 모드 설정을 따라갑니다.</p>
+      </div>
       <div class="card">
         <h2>구글 캘린더 연동</h2>
         <p class="muted">Google Cloud에서 만든 OAuth 클라이언트 ID를 넣고 연결하세요. 방법은 README.md에 있습니다.</p>

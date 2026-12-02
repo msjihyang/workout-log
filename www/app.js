@@ -40,7 +40,18 @@ function openDB() {
 }
 const p = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const os = mode => db.transaction('records', mode).objectStore('records');
-async function loadAll() { records = await p(os('readonly').getAll()); }
+/* 예전 형식(크로스핏/헬스 구분) 기록도 하나의 "운동" 형식으로 맞춘다 */
+function normalize(r) {
+  if (r.wod) {
+    r.title ??= r.wod.name || '';
+    r.description ??= r.wod.description || '';
+    r.result ??= [r.wod.result, r.wod.scale].filter(Boolean).join(' ');
+  }
+  r.title ??= ''; r.description ??= ''; r.result ??= ''; r.exercises ??= [];
+  delete r.wod; delete r.type;
+  return r;
+}
+async function loadAll() { records = (await p(os('readonly').getAll())).map(normalize); }
 async function saveRecord(r) { await p(os('readwrite').put(r)); await loadAll(); }
 async function deleteRecord(id) { await p(os('readwrite').delete(id)); await loadAll(); }
 const recordsOn = date => records.filter(r => r.date === date).sort((a, b) => a.createdAt - b.createdAt);
@@ -67,6 +78,26 @@ function compressImage(file, max = 1600, q = 0.82) {
     img.src = url;
   });
 }
+
+/* ---------------- 화면 모드 (시스템/라이트/다크) ---------------- */
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+const themePref = () => store('theme') || 'system';
+const isDark = () => themePref() === 'dark' || (themePref() === 'system' && darkQuery.matches);
+function applyTheme() {
+  const t = themePref();
+  if (t === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  const dark = isDark();
+  $('#themeToggle').textContent = dark ? '☀️' : '🌙';
+  $('#themeToggle').setAttribute('aria-label', dark ? '라이트 모드로 전환' : '다크 모드로 전환');
+  $$('#themeSeg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.themeOpt === t));
+  document.querySelector('meta[name=theme-color]').setAttribute('content', dark ? '#161b26' : '#ffffff');
+}
+function setTheme(t) { store('theme', t); applyTheme(); }
+$('#themeToggle').onclick = () => setTheme(isDark() ? 'light' : 'dark');
+$$('#themeSeg .seg-btn').forEach(b => (b.onclick = () => setTheme(b.dataset.themeOpt)));
+darkQuery.addEventListener('change', applyTheme);
+applyTheme();
 
 /* ---------------- 탭 전환 ---------------- */
 function showView(name) {
@@ -103,8 +134,7 @@ function renderCalendar() {
     const dow = (startDow + d - 1) % 7;
     const cls = ['day', ds === today && 'today', ds === selectedDate && 'sel', recs.length && 'done'].filter(Boolean).join(' ');
     const dots = [
-      recs.some(r => r.type === 'crossfit') && '<i class="dot cf"></i>',
-      recs.some(r => r.type === 'gym') && '<i class="dot gym"></i>',
+      recs.length && '<i class="dot cf"></i>',
       evs.length && '<i class="dot g"></i>',
     ].filter(Boolean).join('');
     html += `<button class="${cls}" data-date="${ds}"><span class="num ${dow === 0 ? 'sun' : dow === 6 ? 'sat' : ''}">${d}</span><span class="dots">${dots}</span></button>`;
@@ -123,14 +153,11 @@ $('#calNext').onclick = () => { if (++viewM > 11) { viewM = 0; viewY++; } render
 $('#addForDay').onclick = () => { resetForm(selectedDate); showView('record'); };
 
 function recordHtml(r) {
-  const tag = r.type === 'crossfit' ? '<span class="tag cf">크로스핏</span>' : '<span class="tag gym">헬스</span>';
+  const tag = `<strong>${esc(r.title || '운동')}</strong>`;
   let body = '';
-  if (r.type === 'crossfit') {
-    const w = r.wod || {};
-    body += `<div><strong>${esc(w.name || 'WOD')}</strong> <span class="muted">${esc(w.format || '')}</span></div>`;
-    if (w.description) body += `<pre>${esc(w.description)}</pre>`;
-    if (w.result || w.scale) body += `<div>기록: <strong>${esc(w.result || '-')}</strong> <span class="muted">${esc(w.scale || '')}</span></div>`;
-  } else if (r.exercises?.length) {
+  if (r.description) body += `<pre>${esc(r.description)}</pre>`;
+  if (r.result) body += `<div>기록: <strong>${esc(r.result)}</strong></div>`;
+  if (r.exercises?.length) {
     body += '<table><tr><th>기구/종목</th><th>세트</th><th>횟수</th><th>무게</th></tr>' +
       r.exercises.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.sets)}</td><td>${esc(x.reps)}</td><td>${esc(x.weight)}${x.weight ? 'kg' : ''}</td></tr>`).join('') + '</table>';
   }
@@ -176,7 +203,6 @@ $('#lightbox').onclick = () => ($('#lightbox').hidden = true);
 
 /* ---------------- 기록 폼 ---------------- */
 let editingId = null;
-let formType = 'crossfit';
 let formPhotos = [];   // Blob[]
 
 const DEFAULT_EQUIP = ['벤치프레스', '인클라인 벤치프레스', '스쿼트', '데드리프트', '레그프레스', '레그 익스텐션', '레그 컬',
@@ -184,15 +210,6 @@ const DEFAULT_EQUIP = ['벤치프레스', '인클라인 벤치프레스', '스�
   '스미스머신', '덤벨 컬', '트라이셉스 푸시다운', '힙 어브덕션', '트레드밀', '사이클', '로잉머신', '천국의 계단'];
 const equipList = () => (store('equip') ? JSON.parse(store('equip')) : DEFAULT_EQUIP);
 function renderEquipDatalist() { $('#equipList').innerHTML = equipList().map(e => `<option value="${esc(e)}">`).join(''); }
-
-function setType(t) {
-  formType = t;
-  $$('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.type === t));
-  $('#cfFields').hidden = t !== 'crossfit';
-  $('#gymFields').hidden = t !== 'gym';
-  if (t === 'gym' && !$('#exList').children.length) addExRow();
-}
-$$('.seg-btn').forEach(b => (b.onclick = () => setType(b.dataset.type)));
 
 function addExRow(x = {}) {
   const list = $('#exList');
@@ -234,20 +251,17 @@ function resetForm(date) {
   $('#exList').innerHTML = '';
   formPhotos = []; renderFormPhotos();
   $('#fSync').checked = hasToken() && store('autoSync') !== '0';
-  setType(store('lastType') || 'crossfit');
 }
 
 function fillForm(r) {
   resetForm(r.date);
   editingId = r.id;
   $('#formTitle').textContent = '기록 수정';
-  setType(r.type);
-  const w = r.wod || {};
-  $('#fWodName').value = w.name || ''; $('#fWodFormat').value = w.format || 'For Time';
-  $('#fWodDesc').value = w.description || ''; $('#fWodResult').value = w.result || ''; $('#fWodScale').value = w.scale || 'Rx';
+  $('#fTitle').value = r.title || '';
+  $('#fDesc').value = r.description || '';
+  $('#fResult').value = r.result || '';
   $('#exList').innerHTML = '';
   (r.exercises || []).forEach(addExRow);
-  if (r.type === 'gym' && !r.exercises?.length) addExRow();
   $('#fMemo').value = r.memo || '';
   formPhotos = [...(r.photos || [])]; renderFormPhotos();
   $('#fSync').checked = !!r.gcalEventId || (hasToken() && store('autoSync') !== '0');
@@ -261,21 +275,18 @@ $('#recForm').onsubmit = async e => {
   const r = {
     id: editingId || uid(),
     date: $('#fDate').value,
-    type: formType,
-    wod: formType === 'crossfit' ? {
-      name: $('#fWodName').value.trim(), format: $('#fWodFormat').value, description: $('#fWodDesc').value.trim(),
-      result: $('#fWodResult').value.trim(), scale: $('#fWodScale').value,
-    } : null,
-    exercises: formType === 'gym' ? $$('#exList .ex-row:not(.ex-head)').map(row => ({
+    title: $('#fTitle').value.trim(),
+    description: $('#fDesc').value.trim(),
+    result: $('#fResult').value.trim(),
+    exercises: $$('#exList .ex-row:not(.ex-head)').map(row => ({
       name: $('.ex-name', row).value.trim(), sets: $('.ex-sets', row).value.trim(),
       reps: $('.ex-reps', row).value.trim(), weight: $('.ex-weight', row).value.trim(),
-    })).filter(x => x.name) : [],
+    })).filter(x => x.name),
     memo: $('#fMemo').value.trim(),
     photos: formPhotos,
     gcalEventId: old?.gcalEventId || null,
     createdAt: old?.createdAt || Date.now(),
   };
-  store('lastType', formType);
 
   // 새로 입력한 기구는 자동완성 목록에 추가
   const eq = equipList(); let changed = false;
@@ -310,9 +321,8 @@ function monthStats(y, m) {
   const prefix = `${y}-${pad(m + 1)}`;
   const recs = records.filter(r => r.date.startsWith(prefix));
   const days = new Set(recs.map(r => r.date));
-  const cfDays = new Set(recs.filter(r => r.type === 'crossfit').map(r => r.date));
-  const gymDays = new Set(recs.filter(r => r.type === 'gym').map(r => r.date));
-  return { recs, days: days.size, cf: cfDays.size, gym: gymDays.size, total: new Date(y, m + 1, 0).getDate() };
+  const photos = recs.reduce((a, r) => a + (r.photos?.length || 0), 0);
+  return { recs, days: days.size, count: recs.length, photos, total: new Date(y, m + 1, 0).getDate() };
 }
 
 function renderStats() {
@@ -321,14 +331,11 @@ function renderStats() {
   const sum = k => months.reduce((a, s) => a + s[k], 0);
   $('#yearTiles').innerHTML =
     `<div class="tile"><b>${sum('days')}</b><span>총 운동일</span></div>` +
-    `<div class="tile"><b style="color:var(--cf)">${sum('cf')}</b><span>크로스핏</span></div>` +
-    `<div class="tile"><b style="color:var(--gym)">${sum('gym')}</b><span>헬스</span></div>`;
-  const maxDays = 31;
+    `<div class="tile"><b>${sum('count')}</b><span>총 기록</span></div>` +
+    `<div class="tile"><b>${sum('photos')}</b><span>사진</span></div>`;
   $('#monthBars').innerHTML = months.map((s, m) => {
-    const both = s.cf + s.gym || 1;
-    const w = s.days / maxDays * 100;
     return `<div class="bar-row" data-m="${m}"><span>${m + 1}월</span>
-      <div class="bar"><i class="cf" style="width:${w * s.cf / both}%"></i><i class="gym" style="width:${w * s.gym / both}%"></i></div>
+      <div class="bar"><i class="cf" style="width:${s.days / s.total * 100}%"></i></div>
       <span class="n">${s.days}일 · ${Math.round(s.days / s.total * 100)}%</span></div>`;
   }).join('');
   const sel = $('#statMonth');
@@ -343,14 +350,12 @@ function renderMonthDetail() {
   const s = monthStats(statY, m);
   const list = s.recs.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt).map(r => {
     const d = parseYmd(r.date);
-    const what = r.type === 'crossfit'
-      ? `<span class="tag cf">WOD</span> ${esc(r.wod?.name || '')} ${r.wod?.result ? '· ' + esc(r.wod.result) : ''}`
-      : `<span class="tag gym">헬스</span> ${esc((r.exercises || []).map(x => x.name).join(', '))}`;
+    const what = esc(r.title || (r.exercises || []).map(x => x.name).join(', ') || '운동') + (r.result ? ' · ' + esc(r.result) : '');
     return `<div><span class="d">${d.getDate()}일(${DOW[d.getDay()]})</span><span>${what}${r.photos?.length ? ' 📷' : ''}</span></div>`;
   }).join('');
   $('#monthDetail').innerHTML =
     `<div class="stat-tiles"><div class="tile"><b>${s.days}<small>/${s.total}</small></b><span>참여일</span></div>` +
-    `<div class="tile"><b>${s.cf}</b><span>크로스핏</span></div><div class="tile"><b>${s.gym}</b><span>헬스</span></div></div>` +
+    `<div class="tile"><b>${s.count}</b><span>기록</span></div><div class="tile"><b>${s.photos}</b><span>사진</span></div></div>` +
     `<div class="mini-list">${list || '<div class="empty-msg">기록이 없어요.</div>'}</div>`;
 }
 $('#statMonth').onchange = renderMonthDetail;
@@ -451,17 +456,11 @@ async function gcal(path, opts = {}) {
 
 function eventBody(r) {
   const next = parseYmd(r.date); next.setDate(next.getDate() + 1);
-  let summary, lines = [];
-  if (r.type === 'crossfit') {
-    const w = r.wod || {};
-    summary = `🔥 크로스핏${w.name ? ': ' + w.name : ''}`;
-    lines.push(`형식: ${w.format || '-'}`);
-    if (w.description) lines.push('', w.description);
-    if (w.result) lines.push('', `기록: ${w.result} (${w.scale || ''})`);
-  } else {
-    summary = '💪 헬스';
-    lines = (r.exercises || []).map(x => `${x.name}  ${x.sets || '-'}세트 × ${x.reps || '-'}회${x.weight ? ' @ ' + x.weight + 'kg' : ''}`);
-  }
+  const summary = `💪 운동${r.title ? ': ' + r.title : ''}`;
+  const lines = [];
+  if (r.description) lines.push(r.description);
+  if (r.result) lines.push('', `기록: ${r.result}`);
+  if (r.exercises?.length) lines.push('', ...r.exercises.map(x => `${x.name}  ${x.sets || '-'}세트 × ${x.reps || '-'}회${x.weight ? ' @ ' + x.weight + 'kg' : ''}`));
   if (r.memo) lines.push('', '메모: ' + r.memo);
   if (r.photos?.length) lines.push('', `📷 사진 ${r.photos.length}장 (앱에 저장됨)`);
   return {
@@ -469,7 +468,7 @@ function eventBody(r) {
     description: lines.join('\n'),
     start: { date: r.date },
     end: { date: ymd(next) },
-    colorId: r.type === 'crossfit' ? '6' : '9',
+    colorId: '6',
     extendedProperties: { private: { workoutLogId: r.id } },
   };
 }
