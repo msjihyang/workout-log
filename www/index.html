@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="운동기록">
-  <link rel="stylesheet" href="style.css?v=12">
+  <link rel="stylesheet" href="style.css?v=13">
   <script>
     /* 화면이 그려지기 전에 테마를 먼저 적용 (깜빡임 방지) */
     try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -179,6 +179,10 @@
           <button class="btn primary" id="gConnect">저장하고 연결</button>
         </div>
         <p id="gMsg" class="muted"></p>
+        <div class="row-between sync-row">
+          <p class="muted">아이폰 웹과 안드로이드 앱의 운동 기록을 구글 캘린더를 통해 주고받아요. (사진 제외)</p>
+          <button class="btn" id="gSyncAll">기록 동기화</button>
+        </div>
       </div>
       <div class="card">
         <h2>헬스 기구 목록</h2>
@@ -208,7 +212,7 @@
   <div id="lightbox" hidden><img alt=""></div>
   <div id="toast" hidden></div>
 
-  <script src="app.js?v=12"></script>
+  <script src="app.js?v=13"></script>
   <script src="https://accounts.google.com/gsi/client" async defer onload="onGisLoad()"></script>
 </body>
 </html>

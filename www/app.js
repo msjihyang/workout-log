@@ -236,7 +236,7 @@ function recordHtml(r) {
   if (r.memo) body += `<pre class="muted">${esc(r.memo)}</pre>`;
   const photos = (r.photos || []).map(b => `<div class="thumb"><img src="${blobUrl(b)}" alt="운동 사진"></div>`).join('');
   return `<div class="rec">
-    <div class="rec-head"><div>${tag}${r.gcalEventId ? ' <span class="muted">· 구글 캘린더 등록됨</span>' : ''}</div>
+    <div class="rec-head"><div>${tag}${r.imported ? ' <span class="muted">· 📥 다른 기기 기록</span>' : r.gcalEventId ? ' <span class="muted">· 구글 캘린더 등록됨</span>' : ''}</div>
       <div class="rec-actions"><button class="btn sm" data-copy="${r.id}" title="이 운동을 복사해서 오늘 기록 시작">복사</button><button class="btn sm" data-edit="${r.id}">수정</button><button class="btn sm danger" data-del="${r.id}">삭제</button></div></div>
     ${body}${photos ? `<div class="photos">${photos}</div>` : ''}</div>`;
 }
@@ -262,6 +262,13 @@ $('#dayRecords').addEventListener('click', async e => {
   if (ed) { fillForm(records.find(r => r.id === ed)); showView('record'); }
   if (del) {
     const r = records.find(x => x.id === del);
+    if (r.imported) {
+      /* 다른 기기에서 가져온 기록: 이 기기에서만 지우고, 구글 일정·다른 기기 기록은 그대로 둔다 */
+      if (!confirm('다른 기기에서 가져온 기록이에요. 이 기기에서만 지울까요?\n(구글 캘린더 일정과 다른 기기의 기록은 그대로 남아요)')) return;
+      ignoreId(r.id);
+      await deleteRecord(del); renderCalendar(); toast('이 기기에서 지웠어요.');
+      return;
+    }
     if (!confirm('이 기록을 삭제할까요?')) return;
     if (r.gcalEventId && hasToken()) {
       try { await gcal(`/calendars/${encodeURIComponent(calId())}/events/${r.gcalEventId}`, { method: 'DELETE' }); }
@@ -894,8 +901,104 @@ function eventBody(r) {
     start: { date: r.date },
     end: { date: ymd(next) },
     colorId: '6',
-    extendedProperties: { private: { workoutLogId: r.id } },
+    extendedProperties: { private: { workoutLogId: r.id, ...packRecord(r) } },
   };
+}
+
+/* ---- 다른 기기(아이폰 웹 ↔ 안드로이드 앱)에서 구글 캘린더로 올린 운동 기록 주고받기 ----
+   일정의 숨은 속성(extendedProperties.private)에 기록 전체(사진 제외)를 나눠 담는다.
+   값 하나는 1024자 제한이 있어서 300자씩 자른다(한글 3바이트여도 안전). */
+const CHUNK = 300;
+function packRecord(r) {
+  const lite = { id: r.id, date: r.date, title: r.title, description: r.description, result: r.result,
+    exercises: r.exercises, memo: r.memo, createdAt: r.createdAt, photoCount: (r.photos || []).length };
+  const json = JSON.stringify(lite);
+  const out = { wl_v: '1', wl_n: String(Math.ceil(json.length / CHUNK)) };
+  for (let i = 0; i * CHUNK < json.length; i++) out['wl_' + i] = json.slice(i * CHUNK, (i + 1) * CHUNK);
+  return out;
+}
+function unpackRecord(ev) {
+  const p = ev.extendedProperties?.private || {};
+  if (p.wl_v === '1') {
+    try {
+      let json = '';
+      for (let i = 0; i < +p.wl_n; i++) json += p['wl_' + i] ?? '';
+      const r = JSON.parse(json);
+      if (r && r.id && r.date) return r;
+    } catch (e) { console.warn('기록 데이터 읽기 실패', e); }
+  }
+  /* 예전 방식으로 올린 일정: 제목·설명 글에서 최대한 되살린다 */
+  const r = { id: p.workoutLogId, date: ev.start?.date || ymd(new Date(ev.start?.dateTime)), title: '', description: '', result: '', memo: '', exercises: [] };
+  r.title = String(ev.summary || '').replace(/^💪\s*운동\s*:?\s*/, '');
+  const rest = [];
+  for (const line of String(ev.description || '').split('\n')) {
+    if (/^기록:\s*/.test(line)) r.result = line.replace(/^기록:\s*/, '');
+    else if (/^메모:\s*/.test(line)) r.memo = line.replace(/^메모:\s*/, '');
+    else if (/^📷 사진/.test(line)) continue;
+    else rest.push(line);
+  }
+  r.description = rest.join('\n').trim();
+  return r;
+}
+const ignoredIds = () => { try { return new Set(JSON.parse(store('ignoredIds') || '[]')); } catch { return new Set(); } };
+function ignoreId(id) { const s = ignoredIds(); s.add(id); store('ignoredIds', JSON.stringify([...s].slice(-500))); }
+
+/* 구글 일정 중 운동 기록을 이 기기 기록으로 가져온다. 가져온(바뀐) 개수를 돌려준다 */
+async function importFromEvents(events) {
+  const ignored = ignoredIds();
+  let n = 0;
+  for (const ev of events) {
+    const id = ev.extendedProperties?.private?.workoutLogId;
+    if (!id || ev.status === 'cancelled' || ignored.has(id)) continue;
+    const local = records.find(r => r.id === id);
+    /* 이 기기에서 만든 기록이면 건너뜀. 가져온 기록은 일정이 바뀌었을 때만 갱신 */
+    if (local && (!local.imported || local.gUpdated >= ev.updated)) continue;
+    const r = normalize(unpackRecord(ev));
+    r.id = id;
+    r.photos = local?.photos || [];
+    r.createdAt ||= Date.parse(ev.created) || Date.now();
+    r.gcalEventId = ev.id;
+    r.imported = true;
+    r.gUpdated = ev.updated;
+    delete r.photoCount;
+    await p(os('readwrite').put(r));
+    n++;
+  }
+  if (n) await loadAll();
+  return n;
+}
+
+/* 설정의 "기록 동기화": 이 기기 기록을 구글 일정에 다시 올리고(전체 데이터 포함), 다른 기기 기록을 가져온다 */
+async function syncAllWithGoogle() {
+  const msg = $('#gMsg');
+  if (!hasToken()) await requestToken();
+  let up = 0, fail = 0;
+  const mine = records.filter(r => r.gcalEventId && !r.imported);
+  for (const r of mine) {
+    msg.textContent = `구글 캘린더에 올리는 중… (${++up}/${mine.length})`;
+    try { r.gcalEventId = await pushToGoogle(r); await p(os('readwrite').put(r)); } catch (e) { console.error(e); fail++; }
+  }
+  msg.textContent = '다른 기기의 운동 기록을 찾는 중…';
+  const timeMin = new Date(new Date().getFullYear() - 2, 0, 1).toISOString();
+  const timeMax = addDays(new Date(), 60).toISOString();
+  const cals = await visibleCalendars();
+  let events = [];
+  for (const c of cals) {
+    let pageToken = '';
+    do {
+      const d = await gcal(`/calendars/${encodeURIComponent(c.id)}/events?singleEvents=true&maxResults=2500&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}&privateExtendedProperty=wl_v%3D1${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`).catch(() => null);
+      events = events.concat(d?.items || []);
+      pageToken = d?.nextPageToken || '';
+    } while (pageToken);
+    /* 예전 방식으로 올린 일정(wl_v 없음)은 제목으로 찾는다 */
+    const old = await gcal(`/calendars/${encodeURIComponent(c.id)}/events?singleEvents=true&maxResults=2500&q=${encodeURIComponent('💪 운동')}&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`).catch(() => null);
+    events = events.concat((old?.items || []).filter(ev => ev.extendedProperties?.private?.workoutLogId));
+  }
+  const got = await importFromEvents(events);
+  await loadAll();
+  gLoadedKey = '';
+  renderCalendar();
+  msg.textContent = `동기화 완료: 이 기기 기록 ${mine.length - fail}개를 올리고, 다른 기기 기록 ${got}개를 가져왔어요.${fail ? ` (${fail}개 실패)` : ''}`;
 }
 
 async function pushToGoogle(r) {
@@ -941,6 +1044,8 @@ async function loadGoogleMonth(force = false) {
         .catch(e => { console.warn('캘린더 불러오기 실패:', c.name, e); return []; })));
     const items = results.flat().sort((a, b) =>
       (a.start.dateTime || a.start.date).localeCompare(b.start.dateTime || b.start.date));
+    const got = await importFromEvents(items);
+    if (got) toast(`다른 기기에서 올린 운동 기록 ${got}개를 가져왔어요.`);
     gEvents = {};
     for (const ev of items) {
       if (ev.status === 'cancelled') continue;
@@ -977,6 +1082,12 @@ $('#gConnect').onclick = async () => {
   } catch (e) {
     $('#gMsg').textContent = '연결 실패: ' + e.message;
   }
+};
+$('#gSyncAll').onclick = async () => {
+  const b = $('#gSyncAll'); b.disabled = true;
+  try { await syncAllWithGoogle(); }
+  catch (e) { $('#gMsg').textContent = '동기화 실패: ' + e.message; }
+  finally { b.disabled = false; }
 };
 $('#gDisconnect').onclick = () => {
   if (IS_NATIVE) { NativeGoogle()?.signOut().catch(() => { }); store('gNative', '0'); }
