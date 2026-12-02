@@ -17,6 +17,14 @@
 - `android/` — 안드로이드 앱 프로젝트 (Capacitor)
 - `운동기록.apk` — 휴대폰에 설치할 안드로이드 앱
 
+## 아이폰용 웹 (GitHub Pages)
+주소: https://msjihyang.github.io/workout-log/
+- 아이폰 Safari로 열고 공유 버튼 → "홈 화면에 추가"
+- `www/` 를 고친 뒤 커밋하고 다시 배포:
+```powershell
+git push; npm run deploy
+```
+
 ## 안드로이드 앱 다시 빌드
 `www/` 를 고친 뒤:
 ```powershell
