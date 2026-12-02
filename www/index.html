@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="운동기록">
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=5">
   <script>
     /* 화면이 그려지기 전에 테마를 먼저 적용 (깜빡임 방지) */
     try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -29,6 +29,7 @@
   <main>
     <!-- 캘린더 -->
     <section id="view-calendar" class="view active">
+      <div class="card goal-card" id="goalCard"></div>
       <div class="card">
         <div class="cal-head">
           <button class="icon-btn" id="calPrev" aria-label="이전 달">‹</button>
@@ -99,6 +100,10 @@
     <!-- 통계 -->
     <section id="view-stats" class="view">
       <div class="card">
+        <h3>주간 목표 달성</h3>
+        <div id="goalWeeks"></div>
+      </div>
+      <div class="card">
         <div class="cal-head">
           <button class="icon-btn" id="yPrev">‹</button>
           <h2 id="yTitle"></h2>
@@ -129,6 +134,16 @@
           <button type="button" class="seg-btn" data-theme-opt="dark">🌙 다크</button>
         </div>
         <p class="muted">"시스템"은 휴대폰의 다크 모드 설정을 따라갑니다.</p>
+      </div>
+      <div class="card">
+        <h2>주간 목표</h2>
+        <p class="muted">한 주는 일요일에 시작합니다. 같은 날 여러 번 기록해도 1회로 셉니다.</p>
+        <div class="two">
+          <label>일주일에 몇 번<input type="number" id="sGoalN" min="1" max="7" inputmode="numeric"></label>
+          <label>시작일 <span class="muted">(비우면 첫 기록부터)</span><input type="date" id="sGoalStart"></label>
+        </div>
+        <label>목표 종료일<input type="date" id="sGoalEnd"></label>
+        <div class="row-end"><button class="btn primary" id="saveGoal">저장</button></div>
       </div>
       <div class="card">
         <h2>구글 캘린더 연동</h2>
@@ -170,7 +185,7 @@
   <div id="lightbox" hidden><img alt=""></div>
   <div id="toast" hidden></div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=5"></script>
   <script src="https://accounts.google.com/gsi/client" async defer onload="onGisLoad()"></script>
 </body>
 </html>
