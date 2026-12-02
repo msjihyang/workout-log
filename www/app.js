@@ -1,0 +1,604 @@
+'use strict';
+/* =========================================================
+   운동 기록 앱 — 크로스핏 WOD / 헬스 기록, 사진, 월별 통계,
+   구글 캘린더 연동 (Google Identity Services + Calendar API)
+   데이터는 이 기기 브라우저의 IndexedDB에 저장된다.
+   ========================================================= */
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseYmd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+
+function store(key, val) {
+  try { if (val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); } catch { return null; }
+}
+
+function toast(msg, ms = 2600) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
+}
+
+/* ---------------- IndexedDB ---------------- */
+let db;
+let records = [];
+
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('workout-log', 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      if (!d.objectStoreNames.contains('records')) d.createObjectStore('records', { keyPath: 'id' }).createIndex('date', 'date');
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+const p = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const os = mode => db.transaction('records', mode).objectStore('records');
+async function loadAll() { records = await p(os('readonly').getAll()); }
+async function saveRecord(r) { await p(os('readwrite').put(r)); await loadAll(); }
+async function deleteRecord(id) { await p(os('readwrite').delete(id)); await loadAll(); }
+const recordsOn = date => records.filter(r => r.date === date).sort((a, b) => a.createdAt - b.createdAt);
+
+/* 사진 미리보기 URL 관리 (메모리 누수 방지) */
+let objectUrls = [];
+function blobUrl(blob) { const u = URL.createObjectURL(blob); objectUrls.push(u); return u; }
+function releaseUrls() { objectUrls.forEach(URL.revokeObjectURL); objectUrls = []; }
+
+/* 사진 압축: 긴 변 1600px, JPEG */
+function compressImage(file, max = 1600, q = 0.82) {
+  return new Promise(resolve => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(b => resolve(b || file), 'image/jpeg', q);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(file); };
+    img.src = url;
+  });
+}
+
+/* ---------------- 탭 전환 ---------------- */
+function showView(name) {
+  $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  if (name === 'calendar') renderCalendar();
+  if (name === 'stats') renderStats();
+  window.scrollTo(0, 0);
+}
+$$('.tabbar button').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.view === 'record' && !editingId) resetForm(selectedDate || ymd(new Date()));
+  showView(b.dataset.view);
+}));
+
+/* ---------------- 캘린더 ---------------- */
+const now = new Date();
+let viewY = now.getFullYear(), viewM = now.getMonth();
+let selectedDate = ymd(now);
+let gEvents = {};            // 'YYYY-MM-DD' -> [event]
+let gLoadedKey = '';
+
+function renderCalendar() {
+  $('#calTitle').textContent = `${viewY}년 ${viewM + 1}월`;
+  const startDow = new Date(viewY, viewM, 1).getDay();
+  const days = new Date(viewY, viewM + 1, 0).getDate();
+  const today = ymd(new Date());
+  const linked = new Set(records.map(r => r.gcalEventId).filter(Boolean));
+  let html = '';
+  for (let i = 0; i < startDow; i++) html += '<button class="day empty" tabindex="-1"></button>';
+  for (let d = 1; d <= days; d++) {
+    const ds = `${viewY}-${pad(viewM + 1)}-${pad(d)}`;
+    const recs = recordsOn(ds);
+    const evs = (gEvents[ds] || []).filter(e => !linked.has(e.id));
+    const dow = (startDow + d - 1) % 7;
+    const cls = ['day', ds === today && 'today', ds === selectedDate && 'sel', recs.length && 'done'].filter(Boolean).join(' ');
+    const dots = [
+      recs.some(r => r.type === 'crossfit') && '<i class="dot cf"></i>',
+      recs.some(r => r.type === 'gym') && '<i class="dot gym"></i>',
+      evs.length && '<i class="dot g"></i>',
+    ].filter(Boolean).join('');
+    html += `<button class="${cls}" data-date="${ds}"><span class="num ${dow === 0 ? 'sun' : dow === 6 ? 'sat' : ''}">${d}</span><span class="dots">${dots}</span></button>`;
+  }
+  $('#calGrid').innerHTML = html;
+  renderDay();
+  loadGoogleMonth();
+}
+
+$('#calGrid').addEventListener('click', e => {
+  const b = e.target.closest('.day[data-date]'); if (!b) return;
+  selectedDate = b.dataset.date; renderCalendar();
+});
+$('#calPrev').onclick = () => { if (--viewM < 0) { viewM = 11; viewY--; } renderCalendar(); };
+$('#calNext').onclick = () => { if (++viewM > 11) { viewM = 0; viewY++; } renderCalendar(); };
+$('#addForDay').onclick = () => { resetForm(selectedDate); showView('record'); };
+
+function recordHtml(r) {
+  const tag = r.type === 'crossfit' ? '<span class="tag cf">크로스핏</span>' : '<span class="tag gym">헬스</span>';
+  let body = '';
+  if (r.type === 'crossfit') {
+    const w = r.wod || {};
+    body += `<div><strong>${esc(w.name || 'WOD')}</strong> <span class="muted">${esc(w.format || '')}</span></div>`;
+    if (w.description) body += `<pre>${esc(w.description)}</pre>`;
+    if (w.result || w.scale) body += `<div>기록: <strong>${esc(w.result || '-')}</strong> <span class="muted">${esc(w.scale || '')}</span></div>`;
+  } else if (r.exercises?.length) {
+    body += '<table><tr><th>기구/종목</th><th>세트</th><th>횟수</th><th>무게</th></tr>' +
+      r.exercises.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.sets)}</td><td>${esc(x.reps)}</td><td>${esc(x.weight)}${x.weight ? 'kg' : ''}</td></tr>`).join('') + '</table>';
+  }
+  if (r.memo) body += `<pre class="muted">${esc(r.memo)}</pre>`;
+  const photos = (r.photos || []).map(b => `<div class="thumb"><img src="${blobUrl(b)}" alt="운동 사진"></div>`).join('');
+  return `<div class="rec">
+    <div class="rec-head"><div>${tag}${r.gcalEventId ? ' <span class="muted">· 구글 캘린더 등록됨</span>' : ''}</div>
+      <div class="rec-actions"><button class="btn sm" data-edit="${r.id}">수정</button><button class="btn sm danger" data-del="${r.id}">삭제</button></div></div>
+    ${body}${photos ? `<div class="photos">${photos}</div>` : ''}</div>`;
+}
+
+function renderDay() {
+  releaseUrls();
+  const d = parseYmd(selectedDate);
+  $('#dayTitle').textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 (${DOW[d.getDay()]})`;
+  const recs = recordsOn(selectedDate);
+  $('#dayRecords').innerHTML = recs.length ? recs.map(recordHtml).join('') : '<div class="empty-msg">운동 기록이 없어요.</div>';
+  const linked = new Set(records.map(r => r.gcalEventId).filter(Boolean));
+  const evs = (gEvents[selectedDate] || []).filter(e => !linked.has(e.id));
+  $('#dayEvents').innerHTML = evs.length
+    ? '<h3 style="margin-top:14px">구글 일정</h3>' + evs.map(e => `<div class="gev"><span class="time">${e.start.dateTime ? new Date(e.start.dateTime).toTimeString().slice(0, 5) : '종일'}</span><span>${esc(e.summary || '(제목 없음)')}</span></div>`).join('')
+    : '';
+}
+
+$('#dayRecords').addEventListener('click', async e => {
+  const img = e.target.closest('.thumb img');
+  if (img) return openLightbox(img.src);
+  const ed = e.target.dataset.edit, del = e.target.dataset.del;
+  if (ed) { fillForm(records.find(r => r.id === ed)); showView('record'); }
+  if (del) {
+    const r = records.find(x => x.id === del);
+    if (!confirm('이 기록을 삭제할까요?')) return;
+    if (r.gcalEventId && hasToken()) {
+      try { await gcal(`/calendars/${encodeURIComponent(calId())}/events/${r.gcalEventId}`, { method: 'DELETE' }); }
+      catch { toast('구글 캘린더 일정은 지우지 못했어요.'); }
+    }
+    await deleteRecord(del); renderCalendar(); toast('삭제했어요.');
+  }
+});
+
+function openLightbox(src) { const lb = $('#lightbox'); $('img', lb).src = src; lb.hidden = false; }
+$('#lightbox').onclick = () => ($('#lightbox').hidden = true);
+
+/* ---------------- 기록 폼 ---------------- */
+let editingId = null;
+let formType = 'crossfit';
+let formPhotos = [];   // Blob[]
+
+const DEFAULT_EQUIP = ['벤치프레스', '인클라인 벤치프레스', '스쿼트', '데드리프트', '레그프레스', '레그 익스텐션', '레그 컬',
+  '랫풀다운', '시티드 로우', '바벨 로우', '체스트 프레스', '숄더 프레스', '펙덱 플라이', '케이블 크로스오버',
+  '스미스머신', '덤벨 컬', '트라이셉스 푸시다운', '힙 어브덕션', '트레드밀', '사이클', '로잉머신', '천국의 계단'];
+const equipList = () => (store('equip') ? JSON.parse(store('equip')) : DEFAULT_EQUIP);
+function renderEquipDatalist() { $('#equipList').innerHTML = equipList().map(e => `<option value="${esc(e)}">`).join(''); }
+
+function setType(t) {
+  formType = t;
+  $$('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.type === t));
+  $('#cfFields').hidden = t !== 'crossfit';
+  $('#gymFields').hidden = t !== 'gym';
+  if (t === 'gym' && !$('#exList').children.length) addExRow();
+}
+$$('.seg-btn').forEach(b => (b.onclick = () => setType(b.dataset.type)));
+
+function addExRow(x = {}) {
+  const list = $('#exList');
+  if (!list.children.length) list.insertAdjacentHTML('beforeend', '<div class="ex-row ex-head"><span>기구/종목</span><span>세트</span><span>횟수</span><span>무게(kg)</span><span></span></div>');
+  list.insertAdjacentHTML('beforeend', `<div class="ex-row">
+    <input list="equipList" class="ex-name" placeholder="예: 벤치프레스" value="${esc(x.name || '')}">
+    <input class="ex-sets" inputmode="numeric" value="${esc(x.sets || '')}">
+    <input class="ex-reps" inputmode="numeric" value="${esc(x.reps || '')}">
+    <input class="ex-weight" inputmode="decimal" value="${esc(x.weight || '')}">
+    <button type="button" class="rm" aria-label="삭제">✕</button></div>`);
+}
+$('#addEx').onclick = () => addExRow();
+$('#exList').addEventListener('click', e => {
+  if (!e.target.classList.contains('rm')) return;
+  e.target.closest('.ex-row').remove();
+  if ($$('#exList .ex-row:not(.ex-head)').length === 0) $('#exList').innerHTML = '';
+});
+
+function renderFormPhotos() {
+  $('#photoPreview').innerHTML = formPhotos.map((b, i) =>
+    `<div class="thumb"><img src="${blobUrl(b)}" alt=""><button type="button" data-rmphoto="${i}">✕</button></div>`).join('');
+}
+$('#photoPreview').addEventListener('click', e => {
+  if (e.target.dataset.rmphoto !== undefined) { formPhotos.splice(+e.target.dataset.rmphoto, 1); renderFormPhotos(); }
+  else if (e.target.tagName === 'IMG') openLightbox(e.target.src);
+});
+$$('.photo-input').forEach(inp => inp.onchange = async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  toast('사진 처리 중…');
+  for (const f of files) formPhotos.push(await compressImage(f));
+  renderFormPhotos(); toast(`사진 ${files.length}장 추가`);
+});
+
+function resetForm(date) {
+  editingId = null;
+  $('#recForm').reset();
+  $('#formTitle').textContent = '운동 기록';
+  $('#fDate').value = date || ymd(new Date());
+  $('#exList').innerHTML = '';
+  formPhotos = []; renderFormPhotos();
+  $('#fSync').checked = hasToken() && store('autoSync') !== '0';
+  setType(store('lastType') || 'crossfit');
+}
+
+function fillForm(r) {
+  resetForm(r.date);
+  editingId = r.id;
+  $('#formTitle').textContent = '기록 수정';
+  setType(r.type);
+  const w = r.wod || {};
+  $('#fWodName').value = w.name || ''; $('#fWodFormat').value = w.format || 'For Time';
+  $('#fWodDesc').value = w.description || ''; $('#fWodResult').value = w.result || ''; $('#fWodScale').value = w.scale || 'Rx';
+  $('#exList').innerHTML = '';
+  (r.exercises || []).forEach(addExRow);
+  if (r.type === 'gym' && !r.exercises?.length) addExRow();
+  $('#fMemo').value = r.memo || '';
+  formPhotos = [...(r.photos || [])]; renderFormPhotos();
+  $('#fSync').checked = !!r.gcalEventId || (hasToken() && store('autoSync') !== '0');
+}
+
+$('#cancelEdit').onclick = () => { editingId = null; showView('calendar'); };
+
+$('#recForm').onsubmit = async e => {
+  e.preventDefault();
+  const old = editingId ? records.find(r => r.id === editingId) : null;
+  const r = {
+    id: editingId || uid(),
+    date: $('#fDate').value,
+    type: formType,
+    wod: formType === 'crossfit' ? {
+      name: $('#fWodName').value.trim(), format: $('#fWodFormat').value, description: $('#fWodDesc').value.trim(),
+      result: $('#fWodResult').value.trim(), scale: $('#fWodScale').value,
+    } : null,
+    exercises: formType === 'gym' ? $$('#exList .ex-row:not(.ex-head)').map(row => ({
+      name: $('.ex-name', row).value.trim(), sets: $('.ex-sets', row).value.trim(),
+      reps: $('.ex-reps', row).value.trim(), weight: $('.ex-weight', row).value.trim(),
+    })).filter(x => x.name) : [],
+    memo: $('#fMemo').value.trim(),
+    photos: formPhotos,
+    gcalEventId: old?.gcalEventId || null,
+    createdAt: old?.createdAt || Date.now(),
+  };
+  store('lastType', formType);
+
+  // 새로 입력한 기구는 자동완성 목록에 추가
+  const eq = equipList(); let changed = false;
+  r.exercises.forEach(x => { if (!eq.includes(x.name)) { eq.push(x.name); changed = true; } });
+  if (changed) { store('equip', JSON.stringify(eq)); renderEquipDatalist(); }
+
+  const wantSync = $('#fSync').checked;
+  store('autoSync', wantSync ? '1' : '0');
+  await saveRecord(r);
+  let msg = '저장했어요.';
+  if (wantSync || r.gcalEventId) {
+    try {
+      if (wantSync) { r.gcalEventId = await pushToGoogle(r); msg = '저장하고 구글 캘린더에 등록했어요.'; }
+      else { await gcal(`/calendars/${encodeURIComponent(calId())}/events/${r.gcalEventId}`, { method: 'DELETE' }); r.gcalEventId = null; }
+      await saveRecord(r);
+    } catch (err) {
+      console.error(err);
+      msg = '저장은 했지만 구글 캘린더 반영은 실패했어요. 설정에서 다시 연결해 주세요.';
+    }
+  }
+  editingId = null;
+  selectedDate = r.date;
+  const d = parseYmd(r.date); viewY = d.getFullYear(); viewM = d.getMonth();
+  gLoadedKey = '';
+  showView('calendar');
+  toast(msg, 3500);
+};
+
+/* ---------------- 통계 ---------------- */
+let statY = now.getFullYear();
+function monthStats(y, m) {
+  const prefix = `${y}-${pad(m + 1)}`;
+  const recs = records.filter(r => r.date.startsWith(prefix));
+  const days = new Set(recs.map(r => r.date));
+  const cfDays = new Set(recs.filter(r => r.type === 'crossfit').map(r => r.date));
+  const gymDays = new Set(recs.filter(r => r.type === 'gym').map(r => r.date));
+  return { recs, days: days.size, cf: cfDays.size, gym: gymDays.size, total: new Date(y, m + 1, 0).getDate() };
+}
+
+function renderStats() {
+  $('#yTitle').textContent = `${statY}년`;
+  const months = [...Array(12)].map((_, m) => monthStats(statY, m));
+  const sum = k => months.reduce((a, s) => a + s[k], 0);
+  $('#yearTiles').innerHTML =
+    `<div class="tile"><b>${sum('days')}</b><span>총 운동일</span></div>` +
+    `<div class="tile"><b style="color:var(--cf)">${sum('cf')}</b><span>크로스핏</span></div>` +
+    `<div class="tile"><b style="color:var(--gym)">${sum('gym')}</b><span>헬스</span></div>`;
+  const maxDays = 31;
+  $('#monthBars').innerHTML = months.map((s, m) => {
+    const both = s.cf + s.gym || 1;
+    const w = s.days / maxDays * 100;
+    return `<div class="bar-row" data-m="${m}"><span>${m + 1}월</span>
+      <div class="bar"><i class="cf" style="width:${w * s.cf / both}%"></i><i class="gym" style="width:${w * s.gym / both}%"></i></div>
+      <span class="n">${s.days}일 · ${Math.round(s.days / s.total * 100)}%</span></div>`;
+  }).join('');
+  const sel = $('#statMonth');
+  const cur = sel.value !== '' ? +sel.value : (statY === now.getFullYear() ? now.getMonth() : 0);
+  sel.innerHTML = months.map((_, m) => `<option value="${m}">${m + 1}월</option>`).join('');
+  sel.value = cur;
+  renderMonthDetail();
+}
+
+function renderMonthDetail() {
+  const m = +$('#statMonth').value;
+  const s = monthStats(statY, m);
+  const list = s.recs.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt).map(r => {
+    const d = parseYmd(r.date);
+    const what = r.type === 'crossfit'
+      ? `<span class="tag cf">WOD</span> ${esc(r.wod?.name || '')} ${r.wod?.result ? '· ' + esc(r.wod.result) : ''}`
+      : `<span class="tag gym">헬스</span> ${esc((r.exercises || []).map(x => x.name).join(', '))}`;
+    return `<div><span class="d">${d.getDate()}일(${DOW[d.getDay()]})</span><span>${what}${r.photos?.length ? ' 📷' : ''}</span></div>`;
+  }).join('');
+  $('#monthDetail').innerHTML =
+    `<div class="stat-tiles"><div class="tile"><b>${s.days}<small>/${s.total}</small></b><span>참여일</span></div>` +
+    `<div class="tile"><b>${s.cf}</b><span>크로스핏</span></div><div class="tile"><b>${s.gym}</b><span>헬스</span></div></div>` +
+    `<div class="mini-list">${list || '<div class="empty-msg">기록이 없어요.</div>'}</div>`;
+}
+$('#statMonth').onchange = renderMonthDetail;
+$('#monthBars').addEventListener('click', e => { const r = e.target.closest('.bar-row'); if (r) { $('#statMonth').value = r.dataset.m; renderMonthDetail(); } });
+$('#yPrev').onclick = () => { statY--; renderStats(); };
+$('#yNext').onclick = () => { statY++; renderStats(); };
+
+/* ---------------- 구글 캘린더 ---------------- */
+const SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+let tokenClient = null;
+let accessToken = null, tokenExp = 0;
+let tokenWaiter = null;
+
+/* 안드로이드 앱(Capacitor) 안에서 실행 중인지 */
+const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
+const NativeGoogle = () => window.Capacitor?.Plugins?.GoogleAuth;
+let nativeInited = false;
+async function nativeInit() {
+  if (nativeInited) return;
+  const cid = store('gcid');
+  if (!cid) throw new Error('클라이언트 ID가 없어요.');
+  await NativeGoogle().initialize({ clientId: cid, scopes: [SCOPE], grantOfflineAccess: false });
+  nativeInited = true;
+}
+function setToken(token, sec = 3500) {
+  accessToken = token; tokenExp = Date.now() + sec * 1000;
+  try { sessionStorage.setItem('gtoken', JSON.stringify({ token: accessToken, exp: tokenExp })); } catch { }
+  setBadge();
+}
+/* 앱에서는 한 번 로그인하면 창 없이 토큰을 다시 받을 수 있다 */
+async function nativeRefresh() {
+  await nativeInit();
+  const a = await NativeGoogle().refresh();
+  setToken(a.accessToken);
+}
+
+const calId = () => store('gcalId') || 'primary';
+const hasToken = () => !!accessToken && Date.now() < tokenExp - 60_000;
+
+try {
+  const saved = JSON.parse(sessionStorage.getItem('gtoken') || 'null');
+  if (saved && Date.now() < saved.exp) { accessToken = saved.token; tokenExp = saved.exp; }
+} catch { /* 무시 */ }
+
+function setBadge() {
+  const b = $('#gStatusBadge');
+  b.textContent = hasToken() ? '구글 연결됨' : '구글 미연결';
+  b.classList.toggle('off', !hasToken());
+}
+
+function initTokenClient() {
+  const cid = store('gcid');
+  if (!cid || !window.google?.accounts?.oauth2) return false;
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: cid,
+    scope: SCOPE,
+    callback: resp => {
+      if (resp.error) { tokenWaiter?.reject(new Error(resp.error)); tokenWaiter = null; return; }
+      accessToken = resp.access_token;
+      tokenExp = Date.now() + (resp.expires_in || 3600) * 1000;
+      try { sessionStorage.setItem('gtoken', JSON.stringify({ token: accessToken, exp: tokenExp })); } catch { }
+      setBadge();
+      tokenWaiter?.resolve(); tokenWaiter = null;
+    },
+    error_callback: err => { tokenWaiter?.reject(new Error(err.type || 'popup')); tokenWaiter = null; },
+  });
+  return true;
+}
+window.onGisLoad = () => { initTokenClient(); setBadge(); };
+
+/* 반드시 사용자 클릭 안에서 호출해야 팝업이 막히지 않는다 */
+async function requestToken(prompt = '') {
+  if (IS_NATIVE) {
+    if (!prompt && store('gNative') === '1') { try { return await nativeRefresh(); } catch { /* 로그인 창으로 */ } }
+    await nativeInit();
+    const u = await NativeGoogle().signIn();
+    setToken(u.authentication.accessToken, u.authentication.expires_in || 3500);
+    store('gNative', '1');
+    return;
+  }
+  if (!tokenClient && !initTokenClient()) return Promise.reject(new Error('클라이언트 ID가 없거나 Google 스크립트를 불러오지 못했어요.'));
+  return new Promise((resolve, reject) => {
+    tokenWaiter = { resolve, reject };
+    tokenClient.requestAccessToken({ prompt });
+  });
+}
+
+async function gcal(path, opts = {}) {
+  if (!hasToken()) await requestToken();
+  const res = await fetch('https://www.googleapis.com/calendar/v3' + path, {
+    ...opts,
+    headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+  });
+  if (res.status === 401) { accessToken = null; setBadge(); throw new Error('인증 만료'); }
+  if (!res.ok && res.status !== 410) throw new Error(`Calendar API ${res.status}: ${await res.text()}`);
+  return res.status === 204 || res.status === 410 ? null : res.json();
+}
+
+function eventBody(r) {
+  const next = parseYmd(r.date); next.setDate(next.getDate() + 1);
+  let summary, lines = [];
+  if (r.type === 'crossfit') {
+    const w = r.wod || {};
+    summary = `🔥 크로스핏${w.name ? ': ' + w.name : ''}`;
+    lines.push(`형식: ${w.format || '-'}`);
+    if (w.description) lines.push('', w.description);
+    if (w.result) lines.push('', `기록: ${w.result} (${w.scale || ''})`);
+  } else {
+    summary = '💪 헬스';
+    lines = (r.exercises || []).map(x => `${x.name}  ${x.sets || '-'}세트 × ${x.reps || '-'}회${x.weight ? ' @ ' + x.weight + 'kg' : ''}`);
+  }
+  if (r.memo) lines.push('', '메모: ' + r.memo);
+  if (r.photos?.length) lines.push('', `📷 사진 ${r.photos.length}장 (앱에 저장됨)`);
+  return {
+    summary,
+    description: lines.join('\n'),
+    start: { date: r.date },
+    end: { date: ymd(next) },
+    colorId: r.type === 'crossfit' ? '6' : '9',
+    extendedProperties: { private: { workoutLogId: r.id } },
+  };
+}
+
+async function pushToGoogle(r) {
+  const base = `/calendars/${encodeURIComponent(calId())}/events`;
+  if (r.gcalEventId) {
+    try { const ev = await gcal(`${base}/${r.gcalEventId}`, { method: 'PATCH', body: JSON.stringify(eventBody(r)) }); if (ev) return ev.id; }
+    catch (e) { if (!/404/.test(e.message)) throw e; }
+  }
+  const ev = await gcal(base, { method: 'POST', body: JSON.stringify(eventBody(r)) });
+  return ev.id;
+}
+
+async function loadGoogleMonth(force = false) {
+  if (!hasToken()) return;
+  const key = `${viewY}-${viewM}-${calId()}`;
+  if (!force && key === gLoadedKey) return;
+  gLoadedKey = key;
+  const timeMin = new Date(viewY, viewM, 1).toISOString();
+  const timeMax = new Date(viewY, viewM + 1, 1).toISOString();
+  try {
+    const data = await gcal(`/calendars/${encodeURIComponent(calId())}/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`);
+    gEvents = {};
+    for (const ev of data.items || []) {
+      if (ev.status === 'cancelled') continue;
+      if (ev.start.date) {           // 종일 일정: 여러 날이면 각 날짜에 표시
+        for (let d = parseYmd(ev.start.date), end = parseYmd(ev.end.date); d < end; d.setDate(d.getDate() + 1))
+          (gEvents[ymd(d)] ||= []).push(ev);
+      } else {
+        (gEvents[ymd(new Date(ev.start.dateTime))] ||= []).push(ev);
+      }
+    }
+    if (`${viewY}-${viewM}-${calId()}` === key) renderCalendarCellsOnly();
+  } catch (e) {
+    console.error(e); gLoadedKey = '';
+    toast('구글 일정을 불러오지 못했어요.');
+  }
+}
+/* 이벤트 로드 후 다시 그리기 (재요청 없이) */
+function renderCalendarCellsOnly() { const k = gLoadedKey; renderCalendar(); gLoadedKey = k; }
+
+$('#gConnect').onclick = async () => {
+  const cid = $('#sClientId').value.trim();
+  if (!cid) return ($('#gMsg').textContent = '클라이언트 ID를 입력하세요.');
+  if (cid !== store('gcid')) { store('gcid', cid); tokenClient = null; nativeInited = false; }
+  store('gcalId', $('#sCalId').value.trim() || 'primary');
+  if (!IS_NATIVE && location.protocol === 'file:') {
+    $('#gMsg').textContent = '파일을 직접 열면 구글 로그인이 안 됩니다. http://localhost 나 https 주소로 열어 주세요.';
+    return;
+  }
+  $('#gMsg').textContent = '구글 로그인 창을 확인하세요…';
+  try {
+    await requestToken('consent');
+    $('#gMsg').textContent = '연결됐어요! 캘린더 탭에서 구글 일정이 함께 보입니다.';
+    gLoadedKey = ''; store('autoSync', '1');
+  } catch (e) {
+    $('#gMsg').textContent = '연결 실패: ' + e.message;
+  }
+};
+$('#gDisconnect').onclick = () => {
+  if (IS_NATIVE) { NativeGoogle()?.signOut().catch(() => { }); store('gNative', '0'); }
+  else if (accessToken && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(accessToken, () => { });
+  accessToken = null; tokenExp = 0; gEvents = {}; gLoadedKey = '';
+  try { sessionStorage.removeItem('gtoken'); } catch { }
+  setBadge(); $('#gMsg').textContent = '연결을 해제했어요.';
+};
+$('#gStatusBadge').onclick = async () => {
+  if (hasToken()) return;
+  if (!store('gcid')) return showView('settings');
+  try { await requestToken(); gLoadedKey = ''; renderCalendar(); } catch { toast('구글 연결에 실패했어요.'); }
+};
+
+/* ---------------- 설정: 기구 목록 / 백업 ---------------- */
+$('#saveEquip').onclick = () => {
+  const list = $('#sEquip').value.split('\n').map(s => s.trim()).filter(Boolean);
+  store('equip', JSON.stringify(list)); renderEquipDatalist(); toast('기구 목록을 저장했어요.');
+};
+
+const blobToDataUrl = b => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); });
+$('#exportBtn').onclick = async () => {
+  toast('백업 파일 만드는 중…');
+  const out = [];
+  for (const r of records) out.push({ ...r, photos: await Promise.all((r.photos || []).map(blobToDataUrl)) });
+  const json = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), equip: equipList(), records: out });
+  const fileName = `운동기록_백업_${ymd(new Date())}.json`;
+  if (IS_NATIVE) {
+    // 앱에서는 다운로드 대신 공유 창(드라이브·카톡 등)으로 내보낸다
+    try {
+      const { Filesystem, Share } = window.Capacitor.Plugins;
+      const res = await Filesystem.writeFile({ path: fileName, data: json, directory: 'CACHE', encoding: 'utf8' });
+      await Share.share({ title: fileName, url: res.uri, dialogTitle: '백업 파일 저장' });
+    } catch (err) { if (!/cancel/i.test(err.message)) toast('백업 실패: ' + err.message); }
+    return;
+  }
+  const blob = new Blob([json], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = fileName; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+$('#importFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    if (!Array.isArray(data.records)) throw new Error('형식이 맞지 않아요');
+    if (!confirm(`기록 ${data.records.length}개를 불러올까요? 같은 기록은 덮어씁니다.`)) return;
+    for (const r of data.records) {
+      r.photos = await Promise.all((r.photos || []).map(u => fetch(u).then(x => x.blob())));
+      await p(os('readwrite').put(r));
+    }
+    if (Array.isArray(data.equip)) store('equip', JSON.stringify(data.equip));
+    await loadAll(); renderEquipDatalist(); toast('불러오기 완료!'); showView('calendar');
+  } catch (err) { toast('불러오기 실패: ' + err.message); }
+};
+
+/* ---------------- 시작 ---------------- */
+(async function init() {
+  db = await openDB();
+  await loadAll();
+  renderEquipDatalist();
+  $('#sClientId').value = store('gcid') || '';
+  $('#sCalId').value = store('gcalId') || '';
+  $('#sEquip').value = equipList().join('\n');
+  setBadge();
+  if (IS_NATIVE) {
+    $('#sClientIdHint').textContent = '안드로이드 앱에서도 "웹 애플리케이션" 유형의 클라이언트 ID를 넣으세요. (안드로이드 유형 클라이언트는 따로 만들어 두기만 하면 됩니다)';
+    // 예전에 연결했으면 창 없이 조용히 다시 연결
+    if (store('gNative') === '1' && !hasToken()) nativeRefresh().then(() => { gLoadedKey = ''; renderCalendar(); }).catch(() => { });
+  }
+  resetForm(selectedDate);
+  renderCalendar();
+})();

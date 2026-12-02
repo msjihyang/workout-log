@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">운동 기록</string>
+    <string name="title_activity_main">운동 기록</string>
+    <string name="package_name">com.workoutlog.app</string>
+    <string name="custom_url_scheme">com.workoutlog.app</string>
+    <string name="server_client_id">set-in-app-settings</string>
+</resources>
