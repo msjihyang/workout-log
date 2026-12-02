@@ -48,9 +48,25 @@ function normalize(r) {
     r.result ??= [r.wod.result, r.wod.scale].filter(Boolean).join(' ');
   }
   r.title ??= ''; r.description ??= ''; r.result ??= ''; r.exercises ??= [];
+  r.exercises.forEach(normalizeEx);
   delete r.wod; delete r.type;
   return r;
 }
+/* 예전 종목: 무게칸의 "20lb", 이름의 "(한다리씩)" 같은 표기를 단위/한쪽씩 칸으로 옮긴다 */
+function normalizeEx(x) {
+  if (!x.unit) {
+    const m = String(x.weight ?? '').trim().match(/^([\d.,]+)\s*(kg|lbs?|파운드)$/i);
+    if (m) { x.weight = m[1]; x.unit = /kg/i.test(m[2]) ? 'kg' : 'lb'; }
+    else x.unit = 'kg';
+  }
+  if (x.side === undefined) {
+    const m = String(x.name ?? '').match(/^(.*?)\s*\((한다리씩|한쪽씩|한팔씩|한 다리씩|한 쪽씩|한 팔씩)\)\s*$/);
+    if (m) x.name = m[1];
+    x.side = !!m;
+  }
+  return x;
+}
+const weightText = x => x.weight ? `${x.weight}${x.unit || 'kg'}` : '';
 async function loadAll() { records = (await p(os('readonly').getAll())).map(normalize); }
 async function saveRecord(r) { await p(os('readwrite').put(r)); await loadAll(); }
 async function deleteRecord(id) { await p(os('readwrite').delete(id)); await loadAll(); }
@@ -161,7 +177,7 @@ function recordHtml(r) {
   if (r.result) body += `<div>기록: <strong>${esc(r.result)}</strong></div>`;
   if (r.exercises?.length) {
     body += '<table><tr><th>기구/종목</th><th>세트</th><th>횟수</th><th>무게</th></tr>' +
-      r.exercises.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.sets)}</td><td>${esc(x.reps)}</td><td>${esc(x.weight)}${x.weight ? 'kg' : ''}</td></tr>`).join('') + '</table>';
+      r.exercises.map(x => `<tr><td>${esc(x.name)}${x.side ? ' <span class="side-tag">한쪽씩</span>' : ''}</td><td>${esc(x.sets)}</td><td>${esc(x.reps)}</td><td>${esc(weightText(x))}</td></tr>`).join('') + '</table>';
   }
   if (r.memo) body += `<pre class="muted">${esc(r.memo)}</pre>`;
   const photos = (r.photos || []).map(b => `<div class="thumb"><img src="${blobUrl(b)}" alt="운동 사진"></div>`).join('');
@@ -214,16 +230,49 @@ const equipList = () => (store('equip') ? JSON.parse(store('equip')) : DEFAULT_E
 function renderEquipDatalist() { $('#equipList').innerHTML = equipList().map(e => `<option value="${esc(e)}">`).join(''); }
 
 function addExRow(x = {}) {
-  const list = $('#exList');
-  if (!list.children.length) list.insertAdjacentHTML('beforeend', '<div class="ex-row ex-head"><span>기구/종목</span><span>세트</span><span>횟수</span><span>무게(kg)</span><span></span></div>');
-  list.insertAdjacentHTML('beforeend', `<div class="ex-row">
-    <div class="ac"><input class="ex-name" placeholder="검색: 벤치, ㅂㅊ" autocomplete="off" value="${esc(x.name || '')}"><ul class="ac-list" hidden></ul></div>
-    <input class="ex-sets" inputmode="numeric" value="${esc(x.sets || '')}">
-    <input class="ex-reps" inputmode="numeric" value="${esc(x.reps || '')}">
-    <input class="ex-weight" inputmode="decimal" value="${esc(x.weight || '')}">
-    <button type="button" class="rm" aria-label="삭제">✕</button></div>`);
+  const unit = x.unit || store('lastUnit') || 'kg';
+  $('#exList').insertAdjacentHTML('beforeend', `<div class="ex-row">
+    <div class="ex-top">
+      <span class="handle" title="끌어서 순서 바꾸기" aria-label="끌어서 순서 바꾸기">⠿</span>
+      <div class="ac"><input class="ex-name" placeholder="기구/종목 검색: 벤치, ㅂㅊ" autocomplete="off" value="${esc(x.name || '')}"><ul class="ac-list" hidden></ul></div>
+      <button type="button" class="rm" aria-label="삭제">✕</button>
+    </div>
+    <div class="ex-bot">
+      <label>세트<input class="ex-sets" inputmode="numeric" value="${esc(x.sets || '')}"></label>
+      <label>횟수<input class="ex-reps" inputmode="numeric" value="${esc(x.reps || '')}"></label>
+      <label>무게<span class="w-wrap"><input class="ex-weight" inputmode="decimal" value="${esc(x.weight || '')}"><button type="button" class="unit" data-unit="${unit}">${unit}</button></span></label>
+      <button type="button" class="side-chip${x.side ? ' on' : ''}" aria-pressed="${!!x.side}">한쪽씩</button>
+    </div></div>`);
 }
 $('#addEx').onclick = () => { addExRow(); $$('#exList .ex-name').pop().focus(); };
+
+/* kg ↔ lb, 한쪽씩 켜고 끄기 */
+$('#exList').addEventListener('click', e => {
+  const u = e.target.closest('.unit');
+  if (u) { const v = u.dataset.unit === 'kg' ? 'lb' : 'kg'; u.dataset.unit = v; u.textContent = v; store('lastUnit', v); return; }
+  const s = e.target.closest('.side-chip');
+  if (s) { s.classList.toggle('on'); s.setAttribute('aria-pressed', s.classList.contains('on')); }
+});
+
+/* ⠿ 손잡이를 끌어서 종목 순서 바꾸기 (마우스·터치 공통) */
+let dragRow = null;
+$('#exList').addEventListener('pointerdown', e => {
+  const h = e.target.closest('.handle'); if (!h) return;
+  e.preventDefault();
+  dragRow = h.closest('.ex-row');
+  dragRow.classList.add('dragging');
+  h.setPointerCapture(e.pointerId);
+});
+$('#exList').addEventListener('pointermove', e => {
+  if (!dragRow) return;
+  const rows = $$('#exList .ex-row').filter(r => r !== dragRow);
+  const after = rows.find(r => { const b = r.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
+  if (after) { if (dragRow.nextElementSibling !== after) $('#exList').insertBefore(dragRow, after); }
+  else if (dragRow !== $('#exList').lastElementChild) $('#exList').appendChild(dragRow);
+});
+const endDrag = () => { dragRow?.classList.remove('dragging'); dragRow = null; };
+$('#exList').addEventListener('pointerup', endDrag);
+$('#exList').addEventListener('pointercancel', endDrag);
 
 /* ---- 기구/종목 검색 자동완성 (부분 일치 + 초성 검색: "ㅂㅊ" → 벤치프레스) ---- */
 const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
@@ -289,9 +338,7 @@ $('#exList').addEventListener('keydown', e => {
   } else if (e.key === 'Escape') hideSuggest(ul);
 });
 $('#exList').addEventListener('click', e => {
-  if (!e.target.classList.contains('rm')) return;
-  e.target.closest('.ex-row').remove();
-  if ($$('#exList .ex-row:not(.ex-head)').length === 0) $('#exList').innerHTML = '';
+  if (e.target.classList.contains('rm')) e.target.closest('.ex-row').remove();
 });
 
 function renderFormPhotos() {
@@ -344,9 +391,10 @@ $('#recForm').onsubmit = async e => {
     title: $('#fTitle').value.trim(),
     description: $('#fDesc').value.trim(),
     result: $('#fResult').value.trim(),
-    exercises: $$('#exList .ex-row:not(.ex-head)').map(row => ({
+    exercises: $$('#exList .ex-row').map(row => normalizeEx({
       name: $('.ex-name', row).value.trim(), sets: $('.ex-sets', row).value.trim(),
       reps: $('.ex-reps', row).value.trim(), weight: $('.ex-weight', row).value.trim(),
+      unit: $('.unit', row).dataset.unit, side: $('.side-chip', row).classList.contains('on'),
     })).filter(x => x.name),
     memo: $('#fMemo').value.trim(),
     photos: formPhotos,
@@ -619,7 +667,7 @@ function eventBody(r) {
   const lines = [];
   if (r.description) lines.push(r.description);
   if (r.result) lines.push('', `기록: ${r.result}`);
-  if (r.exercises?.length) lines.push('', ...r.exercises.map(x => `${x.name}  ${x.sets || '-'}세트 × ${x.reps || '-'}회${x.weight ? ' @ ' + x.weight + 'kg' : ''}`));
+  if (r.exercises?.length) lines.push('', ...r.exercises.map(x => `${x.name}${x.side ? ' (한쪽씩)' : ''}  ${x.sets || '-'}세트 × ${x.reps || '-'}회${x.weight ? ' @ ' + weightText(x) : ''}`));
   if (r.memo) lines.push('', '메모: ' + r.memo);
   if (r.photos?.length) lines.push('', `📷 사진 ${r.photos.length}장 (앱에 저장됨)`);
   return {

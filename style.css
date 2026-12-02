@@ -105,10 +105,28 @@ textarea { resize: vertical; }
 .empty-msg { color: var(--muted); font-size: .9rem; padding: 8px 0; }
 
 /* 종목 행 */
-.ex-row { display: grid; grid-template-columns: 1fr 56px 56px 70px 32px; gap: 6px; align-items: center; margin-top: 6px; }
-.ex-row input { padding: 8px 6px; }
+.ex-row { border: 1px solid var(--line); border-radius: 12px; padding: 8px; margin-top: 8px; background: var(--card); }
+.ex-row.dragging { opacity: .85; box-shadow: 0 8px 24px rgba(0,0,0,.25); border-color: var(--cf); position: relative; z-index: 5; }
+.ex-row input { padding: 8px 8px; }
+.ex-top { display: grid; grid-template-columns: 28px 1fr 32px; gap: 4px; align-items: center; }
+.handle { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; color: var(--muted); font-size: 1.3rem; text-align: center; line-height: 36px; }
+.dragging .handle { cursor: grabbing; }
 .ex-row .rm { border: none; background: none; color: var(--muted); font-size: 1.2rem; cursor: pointer; }
-.ex-head { font-size: .72rem; color: var(--muted); }
+.ex-bot { display: grid; grid-template-columns: 1fr 1fr 1.6fr auto; gap: 6px; align-items: end; margin-top: 6px; padding-left: 32px; }
+.ex-bot label { font-size: .72rem; gap: 2px; min-width: 0; }
+@media (max-width: 480px) { .ex-bot { padding-left: 0; grid-template-columns: 1fr 1fr 2fr auto; } }
+.w-wrap { display: flex; }
+.w-wrap input { border-top-right-radius: 0; border-bottom-right-radius: 0; min-width: 0; }
+.unit {
+  font: inherit; font-size: .82rem; font-weight: 600; min-width: 40px; border: 1px solid var(--line); border-left: none;
+  border-radius: 0 10px 10px 0; background: var(--card); color: var(--cf); cursor: pointer;
+}
+.side-chip {
+  font: inherit; font-size: .8rem; height: 38px; padding: 0 10px; border-radius: 99px; cursor: pointer; white-space: nowrap;
+  border: 1px solid var(--line); background: var(--bg); color: var(--muted);
+}
+.side-chip.on { background: var(--cf); border-color: var(--cf); color: #fff; font-weight: 600; }
+.side-tag { font-size: .7rem; padding: 1px 6px; border-radius: 99px; background: var(--cf); color: #fff; white-space: nowrap; }
 /* 주간 목표 */
 .pips { display: inline-flex; gap: 4px; }
 .pip { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--cf); display: inline-block; }
