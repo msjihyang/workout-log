@@ -109,6 +109,38 @@ textarea { resize: vertical; }
 .ex-row input { padding: 8px 6px; }
 .ex-row .rm { border: none; background: none; color: var(--muted); font-size: 1.2rem; cursor: pointer; }
 .ex-head { font-size: .72rem; color: var(--muted); }
+/* 주간 목표 */
+.pips { display: inline-flex; gap: 4px; }
+.pip { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--cf); display: inline-block; }
+.pip.on { background: var(--cf); }
+.goal-now { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.goal-now .pip { width: 20px; height: 20px; }
+.goal-now b { font-size: 1.25rem; }
+.goal-ok { color: #16a34a; font-weight: 700; }
+.goal-miss { color: #dc2626; }
+.goal-rate { display: flex; align-items: baseline; gap: 8px; font-size: .9rem; }
+.goal-rate b { font-size: 1.1rem; }
+.goal-card .bar { margin-top: 6px; }
+.goal-period { font-size: .9rem; flex-wrap: wrap; }
+.dday { color: var(--cf); }
+.goal-link { color: var(--cf); text-decoration: none; font-size: .9rem; }
+.week-list { font-size: .86rem; max-height: 320px; overflow-y: auto; }
+.week-row { display: grid; grid-template-columns: 86px 1fr 36px 52px; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.week-row .d { color: var(--muted); }
+.week-row .n { text-align: right; }
+.week-row > span:last-child { text-align: right; }
+.tile small { font-size: .7em; color: var(--muted); font-weight: 400; }
+/* 종목 검색 자동완성 */
+.ac { position: relative; min-width: 0; }
+.ac-list {
+  position: absolute; left: 0; top: calc(100% + 4px); z-index: 20; width: max(100%, 220px);
+  max-height: 240px; overflow-y: auto; margin: 0; padding: 4px; list-style: none;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.18);
+}
+.ac-list[hidden] { display: none; }
+.ac-list li { padding: 9px 10px; border-radius: 7px; cursor: pointer; font-size: .92rem; color: var(--text); }
+.ac-list li:hover, .ac-list li.on { background: var(--bg); }
+.ac-list li.ac-new { color: var(--cf); font-weight: 600; }
 
 /* 사진 */
 .photos { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }

@@ -141,6 +141,7 @@ function renderCalendar() {
     html += `<button class="${cls}" data-date="${ds}"><span class="num ${dow === 0 ? 'sun' : dow === 6 ? 'sat' : ''}">${d}</span><span class="dots">${dots}</span></button>`;
   }
   $('#calGrid').innerHTML = html;
+  renderGoal();
   renderDay();
   loadGoogleMonth();
 }
@@ -216,13 +217,77 @@ function addExRow(x = {}) {
   const list = $('#exList');
   if (!list.children.length) list.insertAdjacentHTML('beforeend', '<div class="ex-row ex-head"><span>기구/종목</span><span>세트</span><span>횟수</span><span>무게(kg)</span><span></span></div>');
   list.insertAdjacentHTML('beforeend', `<div class="ex-row">
-    <input list="equipList" class="ex-name" placeholder="예: 벤치프레스" value="${esc(x.name || '')}">
+    <div class="ac"><input class="ex-name" placeholder="검색: 벤치, ㅂㅊ" autocomplete="off" value="${esc(x.name || '')}"><ul class="ac-list" hidden></ul></div>
     <input class="ex-sets" inputmode="numeric" value="${esc(x.sets || '')}">
     <input class="ex-reps" inputmode="numeric" value="${esc(x.reps || '')}">
     <input class="ex-weight" inputmode="decimal" value="${esc(x.weight || '')}">
     <button type="button" class="rm" aria-label="삭제">✕</button></div>`);
 }
-$('#addEx').onclick = () => addExRow();
+$('#addEx').onclick = () => { addExRow(); $$('#exList .ex-name').pop().focus(); };
+
+/* ---- 기구/종목 검색 자동완성 (부분 일치 + 초성 검색: "ㅂㅊ" → 벤치프레스) ---- */
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const choseong = s => [...s].map(c => {
+  const k = c.charCodeAt(0) - 0xAC00;
+  return k >= 0 && k < 11172 ? CHO[Math.floor(k / 588)] : c;
+}).join('');
+const normKey = s => s.toLowerCase().replace(/\s+/g, '');
+function searchEquip(q) {
+  const all = equipList();
+  const k = normKey(q);
+  if (!k) return all;
+  const onlyCho = /^[ㄱ-ㅎ]+$/.test(k);
+  const scored = [];
+  for (const name of all) {
+    const n = normKey(name);
+    let i = n.indexOf(k);
+    if (i < 0 && onlyCho) i = choseong(n).indexOf(k);
+    if (i >= 0) scored.push([i, name]);
+  }
+  return scored.sort((a, b) => a[0] - b[0]).map(x => x[1]);
+}
+let acActive = -1;
+function showSuggest(input) {
+  const ul = input.nextElementSibling;
+  const q = input.value.trim();
+  const hits = searchEquip(q).slice(0, 30);
+  const exact = hits.some(h => normKey(h) === normKey(q));
+  let html = hits.map(h => `<li data-v="${esc(h)}">${esc(h)}</li>`).join('');
+  if (q && !exact) html += `<li data-v="${esc(q)}" class="ac-new">+ "${esc(q)}" 새로 추가</li>`;
+  if (!html) { ul.hidden = true; return; }
+  ul.innerHTML = html; ul.hidden = false; acActive = -1;
+}
+function hideSuggest(ul) { if (ul) { ul.hidden = true; ul.innerHTML = ''; } acActive = -1; }
+function pickSuggest(li) {
+  const input = li.closest('.ac').querySelector('input');
+  input.value = li.dataset.v;
+  hideSuggest(li.parentElement);
+  input.closest('.ex-row').querySelector('.ex-sets').focus();
+}
+$('#exList').addEventListener('focusin', e => { if (e.target.classList.contains('ex-name')) showSuggest(e.target); });
+$('#exList').addEventListener('input', e => { if (e.target.classList.contains('ex-name')) showSuggest(e.target); });
+$('#exList').addEventListener('focusout', e => {
+  if (e.target.classList.contains('ex-name')) setTimeout(() => hideSuggest(e.target.nextElementSibling), 150);
+});
+/* 목록을 누르는 순간 입력칸 포커스가 빠지지 않게 */
+$('#exList').addEventListener('pointerdown', e => { if (e.target.closest('.ac-list')) e.preventDefault(); });
+$('#exList').addEventListener('click', e => { const li = e.target.closest('.ac-list li'); if (li) pickSuggest(li); });
+$('#exList').addEventListener('keydown', e => {
+  if (!e.target.classList.contains('ex-name')) return;
+  const ul = e.target.nextElementSibling;
+  if (ul.hidden || e.isComposing) return;   // 한글 조합 중에는 무시
+  const items = [...ul.children];
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    acActive = (acActive + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items.forEach((li, i) => li.classList.toggle('on', i === acActive));
+    items[acActive].scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter') {
+    e.preventDefault();   // 엔터로 폼이 저장되지 않게
+    const li = items[acActive >= 0 ? acActive : 0];
+    if (li && e.target.value.trim()) pickSuggest(li); else hideSuggest(ul);
+  } else if (e.key === 'Escape') hideSuggest(ul);
+});
 $('#exList').addEventListener('click', e => {
   if (!e.target.classList.contains('rm')) return;
   e.target.closest('.ex-row').remove();
@@ -316,6 +381,96 @@ $('#recForm').onsubmit = async e => {
   toast(msg, 3500);
 };
 
+/* ---------------- 주간 목표 (한 주 = 일요일 ~ 토요일) ---------------- */
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const weekStart = d => addDays(parseYmd(ymd(d)), -d.getDay());
+const daysBetween = (a, b) => Math.round((b - a) / 864e5);
+const md = d => `${d.getMonth() + 1}/${d.getDate()}`;
+function getGoal() {
+  let g = {}; try { g = JSON.parse(store('goal') || '{}'); } catch { }
+  return { perWeek: +g.perWeek || 3, start: g.start || '', end: g.end || '' };
+}
+/* 같은 날 여러 번 기록해도 1회 */
+function workoutDays(from, to) {
+  const a = ymd(from), b = ymd(to);
+  return new Set(records.filter(r => r.date >= a && r.date < b).map(r => r.date)).size;
+}
+function goalSummary() {
+  const g = getGoal();
+  const today = parseYmd(ymd(new Date()));
+  const thisWeek = weekStart(today);
+  const done = workoutDays(thisWeek, addDays(thisWeek, 7));
+  const firstRec = records.map(r => r.date).sort()[0];
+  const startD = g.start ? parseYmd(g.start) : firstRec ? parseYmd(firstRec) : today;
+  const endD = g.end ? parseYmd(g.end) : null;
+  const lastWeek = endD && endD < today ? weekStart(endD) : thisWeek;
+  const weeks = [];
+  for (let w = weekStart(startD), i = 0; w <= lastWeek && i < 600; w = addDays(w, 7), i++) {
+    const n = workoutDays(w, addDays(w, 7));
+    weeks.push({ start: w, n, ok: n >= g.perWeek, current: +w === +thisWeek });
+  }
+  /* 진행 중인 이번 주는 이미 달성했을 때만 달성률에 넣는다 */
+  const judged = weeks.filter(w => !w.current || w.ok);
+  const achieved = judged.filter(w => w.ok).length;
+  const s = { g, done, thisWeek, weeks, achieved, judged: judged.length,
+    rate: judged.length ? Math.round(achieved / judged.length * 100) : null };
+  if (endD) {
+    s.daysLeft = daysBetween(today, endD);
+    s.weeksLeft = endD < today ? 0 : daysBetween(thisWeek, weekStart(endD)) / 7 + 1;
+    s.totalWeeks = Math.max(1, daysBetween(weekStart(startD), weekStart(endD)) / 7 + 1);
+  }
+  return s;
+}
+const pipsHtml = (n, goal) => `<span class="pips">${[...Array(Math.max(goal, n))].map((_, i) =>
+  `<i class="pip${i < n ? ' on' : ''}"></i>`).join('')}</span>`;
+
+function renderGoal() {
+  const s = goalSummary(), g = s.g;
+  const left = Math.max(0, g.perWeek - s.done);
+  let html = `<div class="row-between"><h3>이번 주 목표</h3><span class="muted">${md(s.thisWeek)}(일) ~ ${md(addDays(s.thisWeek, 6))}(토)</span></div>
+    <div class="goal-now">${pipsHtml(s.done, g.perWeek)}<b>${s.done} / ${g.perWeek}회</b>
+      <span class="${left ? 'muted' : 'goal-ok'}">${left ? `${left}회 남음` : '🎉 달성!'}</span></div>`;
+  const rate = s.rate === null ? '' :
+    `<div class="goal-rate"><span>목표 달성률</span><b>${s.rate}%</b><span class="muted">${s.achieved}/${s.judged}주 달성</span></div>
+     <div class="bar"><i class="cf" style="width:${s.rate}%"></i></div>`;
+  let period;
+  if (!g.end) period = `<a href="#" class="goal-link" data-goto="settings">목표 종료일 정하기 ›</a>`;
+  else if (s.daysLeft < 0) period = `<span class="muted">목표 기간이 끝났어요 (${g.end})</span>`;
+  else period = `<span>${md(parseYmd(g.end))}까지 <b class="dday">${s.daysLeft ? 'D-' + s.daysLeft : 'D-DAY'}</b></span>
+      <span class="muted">${s.weeksLeft}주 남음 (전체 ${s.totalWeeks}주)</span>`;
+  html += rate + `<div class="row-between goal-period">${period}</div>`;
+  $('#goalCard').innerHTML = html;
+}
+$('#goalCard').addEventListener('click', e => {
+  if (e.target.dataset.goto) { e.preventDefault(); showView(e.target.dataset.goto); }
+});
+
+function fillGoalForm() {
+  const g = getGoal();
+  $('#sGoalN').value = g.perWeek; $('#sGoalStart').value = g.start; $('#sGoalEnd').value = g.end;
+}
+$('#saveGoal').onclick = () => {
+  const perWeek = Math.min(7, Math.max(1, parseInt($('#sGoalN').value, 10) || 3));
+  const start = $('#sGoalStart').value, end = $('#sGoalEnd').value;
+  if (start && end && end < start) return toast('종료일이 시작일보다 빨라요.');
+  store('goal', JSON.stringify({ perWeek, start, end }));
+  fillGoalForm(); toast('목표를 저장했어요.');
+};
+
+function renderGoalWeeks() {
+  const s = goalSummary();
+  const rows = s.weeks.slice().reverse().map(w => {
+    const st = w.ok ? '<span class="goal-ok">달성</span>' : w.current ? '<span class="muted">진행 중</span>' : '<span class="goal-miss">미달</span>';
+    return `<div class="week-row"><span class="d">${md(w.start)}~${md(addDays(w.start, 6))}</span>${pipsHtml(w.n, s.g.perWeek)}<span class="n">${w.n}회</span>${st}</div>`;
+  }).join('');
+  $('#goalWeeks').innerHTML =
+    `<div class="stat-tiles"><div class="tile"><b>${s.rate ?? '-'}${s.rate === null ? '' : '<small>%</small>'}</b><span>달성률</span></div>` +
+    `<div class="tile"><b>${s.achieved}<small>/${s.judged}</small></b><span>달성한 주</span></div>` +
+    `<div class="tile"><b>${s.g.end ? (s.daysLeft >= 0 ? (s.daysLeft ? 'D-' + s.daysLeft : 'D-DAY') : '종료') : '-'}</b><span>${s.g.end ? md(parseYmd(s.g.end)) + '까지' : '종료일 없음'}</span></div></div>` +
+    `<p class="muted">주 ${s.g.perWeek}회 목표 · 일요일 시작</p>` +
+    `<div class="week-list">${rows || '<div class="empty-msg">아직 기록이 없어요.</div>'}</div>`;
+}
+
 /* ---------------- 통계 ---------------- */
 let statY = now.getFullYear();
 function monthStats(y, m) {
@@ -327,6 +482,7 @@ function monthStats(y, m) {
 }
 
 function renderStats() {
+  renderGoalWeeks();
   $('#yTitle').textContent = `${statY}년`;
   const months = [...Array(12)].map((_, m) => monthStats(statY, m));
   const sum = k => months.reduce((a, s) => a + s[k], 0);
@@ -580,7 +736,7 @@ $('#exportBtn').onclick = async () => {
   toast('백업 파일 만드는 중…');
   const out = [];
   for (const r of records) out.push({ ...r, photos: await Promise.all((r.photos || []).map(blobToDataUrl)) });
-  const json = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), equip: equipList(), records: out });
+  const json = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), equip: equipList(), goal: getGoal(), records: out });
   const fileName = `운동기록_백업_${ymd(new Date())}.json`;
   if (IS_NATIVE) {
     // 앱에서는 다운로드 대신 공유 창(드라이브·카톡 등)으로 내보낸다
@@ -607,6 +763,7 @@ $('#importFile').onchange = async e => {
       await p(os('readwrite').put(r));
     }
     if (Array.isArray(data.equip)) store('equip', JSON.stringify(data.equip));
+    if (data.goal && typeof data.goal === 'object') store('goal', JSON.stringify(data.goal));
     await loadAll(); renderEquipDatalist(); toast('불러오기 완료!'); showView('calendar');
   } catch (err) { toast('불러오기 실패: ' + err.message); }
 };
@@ -618,6 +775,7 @@ $('#importFile').onchange = async e => {
   renderEquipDatalist();
   $('#sClientId').value = store('gcid') || '';
   $('#sCalId').value = store('gcalId') || '';
+  fillGoalForm();
   $('#sEquip').value = equipList().join('\n');
   setBadge();
   if (IS_NATIVE) {
