@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="운동기록">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=3">
   <script>
     /* 화면이 그려지기 전에 테마를 먼저 적용 (깜빡임 방지) */
     try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -135,7 +135,8 @@
         <p class="muted">Google Cloud에서 만든 OAuth 클라이언트 ID를 넣고 연결하세요. 방법은 README.md에 있습니다.</p>
         <label>OAuth 클라이언트 ID (웹 애플리케이션 유형)<input id="sClientId" placeholder="xxxx.apps.googleusercontent.com"></label>
         <p id="sClientIdHint" class="muted"></p>
-        <label>연동할 캘린더 ID<input id="sCalId" placeholder="primary (기본 캘린더)"></label>
+        <label>운동 기록을 등록할 캘린더 ID<input id="sCalId" placeholder="primary (기본 캘린더)"></label>
+        <p class="muted">달력에는 구글 캘린더에서 체크해 둔 캘린더 일정이 모두 보입니다.</p>
         <div class="row-end">
           <button class="btn" id="gDisconnect">연결 해제</button>
           <button class="btn primary" id="gConnect">저장하고 연결</button>
@@ -169,7 +170,7 @@
   <div id="lightbox" hidden><img alt=""></div>
   <div id="toast" hidden></div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=3"></script>
   <script src="https://accounts.google.com/gsi/client" async defer onload="onGisLoad()"></script>
 </body>
 </html>

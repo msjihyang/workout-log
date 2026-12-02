@@ -135,7 +135,8 @@ function renderCalendar() {
     const cls = ['day', ds === today && 'today', ds === selectedDate && 'sel', recs.length && 'done'].filter(Boolean).join(' ');
     const dots = [
       recs.length && '<i class="dot cf"></i>',
-      evs.length && '<i class="dot g"></i>',
+      ...[...new Set(evs.map(e => e._cal?.color || ''))].slice(0, 3)
+        .map(c => `<i class="dot g"${c ? ` style="background:${esc(c)}"` : ''}></i>`),
     ].filter(Boolean).join('');
     html += `<button class="${cls}" data-date="${ds}"><span class="num ${dow === 0 ? 'sun' : dow === 6 ? 'sat' : ''}">${d}</span><span class="dots">${dots}</span></button>`;
   }
@@ -178,7 +179,7 @@ function renderDay() {
   const linked = new Set(records.map(r => r.gcalEventId).filter(Boolean));
   const evs = (gEvents[selectedDate] || []).filter(e => !linked.has(e.id));
   $('#dayEvents').innerHTML = evs.length
-    ? '<h3 style="margin-top:14px">구글 일정</h3>' + evs.map(e => `<div class="gev"><span class="time">${e.start.dateTime ? new Date(e.start.dateTime).toTimeString().slice(0, 5) : '종일'}</span><span>${esc(e.summary || '(제목 없음)')}</span></div>`).join('')
+    ? '<h3 style="margin-top:14px">구글 일정</h3>' + evs.map(e => `<div class="gev"><i class="dot g"${e._cal?.color ? ` style="background:${esc(e._cal.color)}"` : ''}></i><span class="time">${e.start.dateTime ? new Date(e.start.dateTime).toTimeString().slice(0, 5) : '종일'}</span><span>${esc(e.summary || '(제목 없음)')}${e._cal?.name ? ` <span class="muted">· ${esc(e._cal.name)}</span>` : ''}</span></div>`).join('')
     : '';
 }
 
@@ -364,7 +365,9 @@ $('#yPrev').onclick = () => { statY--; renderStats(); };
 $('#yNext').onclick = () => { statY++; renderStats(); };
 
 /* ---------------- 구글 캘린더 ---------------- */
-const SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+/* 일정 읽기/쓰기 + 내 캘린더 목록 읽기(체크된 캘린더를 모두 불러오려고) */
+const SCOPES = ['https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.calendarlist.readonly'];
+const SCOPE = SCOPES.join(' ');
 let tokenClient = null;
 let accessToken = null, tokenExp = 0;
 let tokenWaiter = null;
@@ -377,7 +380,7 @@ async function nativeInit() {
   if (nativeInited) return;
   const cid = store('gcid');
   if (!cid) throw new Error('클라이언트 ID가 없어요.');
-  await NativeGoogle().initialize({ clientId: cid, scopes: [SCOPE], grantOfflineAccess: false });
+  await NativeGoogle().initialize({ clientId: cid, scopes: SCOPES, grantOfflineAccess: false });
   nativeInited = true;
 }
 function setToken(token, sec = 3500) {
@@ -483,6 +486,23 @@ async function pushToGoogle(r) {
   return ev.id;
 }
 
+/* 구글 캘린더에서 체크(표시)해 둔 캘린더 목록. 권한이 없으면 기록용 캘린더 하나만 */
+let calListCache = null;
+async function visibleCalendars() {
+  if (calListCache?.token === accessToken) return calListCache.list;
+  let list;
+  try {
+    const data = await gcal('/users/me/calendarList?maxResults=250');
+    list = (data.items || []).filter(c => c.selected || c.id === calId() || (c.primary && calId() === 'primary'))
+      .map(c => ({ id: c.id, name: c.summaryOverride || c.summary, color: c.backgroundColor }));
+  } catch (e) {
+    console.warn('캘린더 목록을 못 읽음 → 기록용 캘린더만 표시', e);
+    list = [{ id: calId(), name: '', color: '' }];
+  }
+  calListCache = { token: accessToken, list };
+  return list;
+}
+
 async function loadGoogleMonth(force = false) {
   if (!hasToken()) return;
   const key = `${viewY}-${viewM}-${calId()}`;
@@ -491,9 +511,16 @@ async function loadGoogleMonth(force = false) {
   const timeMin = new Date(viewY, viewM, 1).toISOString();
   const timeMax = new Date(viewY, viewM + 1, 1).toISOString();
   try {
-    const data = await gcal(`/calendars/${encodeURIComponent(calId())}/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`);
+    const cals = await visibleCalendars();
+    const q = `/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`;
+    const results = await Promise.all(cals.map(c =>
+      gcal(`/calendars/${encodeURIComponent(c.id)}${q}`)
+        .then(d => (d?.items || []).map(ev => ({ ...ev, _cal: c })))
+        .catch(e => { console.warn('캘린더 불러오기 실패:', c.name, e); return []; })));
+    const items = results.flat().sort((a, b) =>
+      (a.start.dateTime || a.start.date).localeCompare(b.start.dateTime || b.start.date));
     gEvents = {};
-    for (const ev of data.items || []) {
+    for (const ev of items) {
       if (ev.status === 'cancelled') continue;
       if (ev.start.date) {           // 종일 일정: 여러 날이면 각 날짜에 표시
         for (let d = parseYmd(ev.start.date), end = parseYmd(ev.end.date); d < end; d.setDate(d.getDate() + 1))
