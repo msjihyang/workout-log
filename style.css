@@ -153,6 +153,30 @@ textarea { resize: vertical; }
 .week-row .n { text-align: right; }
 .week-row > span:last-child { text-align: right; }
 .tile small { font-size: .7em; color: var(--muted); font-weight: 400; }
+/* 지난 기록·PR·볼륨·스트릭 */
+.ex-hint { font-size: .78rem; color: var(--cf); margin-top: 4px; padding-left: 32px; }
+@media (max-width: 480px) { .ex-hint { padding-left: 0; } }
+.pr-tag { font-size: .7rem; padding: 1px 6px; border-radius: 99px; background: #fef3c7; color: #92400e; white-space: nowrap; }
+:root[data-theme="dark"] .pr-tag { background: #3a2f12; color: #fcd34d; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .pr-tag { background: #3a2f12; color: #fcd34d; } }
+.vol { font-size: .85rem; color: var(--muted); margin-top: 6px; }
+.vol b { color: var(--text); }
+.streak { color: var(--cf); font-weight: 700; font-size: .9rem; }
+.draft-note { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .82rem; background: var(--bg); border-radius: 10px; padding: 8px 10px; }
+.draft-note[hidden], #copyFrom[hidden], .backup-note[hidden] { display: none; }
+.backup-note { border-color: var(--cf); font-size: .9rem; }
+/* 성장 그래프 */
+.growth-svg { width: 100%; max-width: 440px; height: auto; display: block; margin: 0 auto; }
+.g-line { fill: none; stroke: var(--cf); stroke-width: 2; }
+.g-dot { fill: var(--card); stroke: var(--cf); stroke-width: 2; }
+.g-pr { fill: var(--cf); stroke: var(--card); stroke-width: 1.5; }
+.g-grid { stroke: var(--line); stroke-width: 1; }
+.g-axis { fill: var(--muted); font-size: 10px; }
+.growth-list div { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; }
+/* 검색 */
+.search-hit { display: flex; gap: 10px; width: 100%; text-align: left; font: inherit; font-size: .88rem; color: var(--text); background: none; border: none; border-bottom: 1px solid var(--line); padding: 8px 2px; cursor: pointer; }
+.search-hit:hover { background: var(--bg); }
+.search-hit .d { color: var(--muted); min-width: 78px; font-size: .8rem; padding-top: 2px; }
 /* 종목 검색 자동완성 */
 .ac { position: relative; min-width: 0; }
 .ac-list {

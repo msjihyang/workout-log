@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="운동기록">
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=11">
   <script>
     /* 화면이 그려지기 전에 테마를 먼저 적용 (깜빡임 방지) */
     try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -29,6 +29,10 @@
   <main>
     <!-- 캘린더 -->
     <section id="view-calendar" class="view active">
+      <div class="card backup-note" id="backupNote" hidden>
+        <div>💾 <span id="backupNoteText"></span><br><span class="muted">기록은 이 휴대폰에만 저장돼요. 가끔 백업해 두세요.</span></div>
+        <div class="row-end"><button class="btn sm" id="backupLater">3일 뒤에</button><button class="btn primary sm" id="backupNow">지금 백업</button></div>
+      </div>
       <div class="card goal-card" id="goalCard"></div>
       <div class="card">
         <div class="cal-head">
@@ -54,12 +58,23 @@
         <div id="dayRecords"></div>
         <div id="dayEvents"></div>
       </div>
+
+      <div class="card">
+        <h3>기록 검색</h3>
+        <input type="search" id="searchInput" placeholder="와드 이름, 종목, 메모 (초성도 돼요: ㅍㄹ)" autocomplete="off">
+        <div id="searchResults"></div>
+      </div>
     </section>
 
     <!-- 기록하기 -->
     <section id="view-record" class="view">
       <form id="recForm" class="card">
         <h2 id="formTitle">오늘 운동 기록</h2>
+        <div class="draft-note" id="draftNote" hidden>
+          <span>📝 작성 중이던 기록을 이어서 보여주고 있어요. (사진은 임시저장되지 않아요)</span>
+          <button type="button" class="btn sm" id="discardDraft">새로 쓰기</button>
+        </div>
+        <select id="copyFrom" aria-label="지난 운동 불러오기"></select>
 
         <label>날짜<input type="date" id="fDate" required></label>
 
@@ -102,6 +117,13 @@
       <div class="card">
         <h3>주간 목표 달성</h3>
         <div id="goalWeeks"></div>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <h3>종목별 성장</h3>
+          <select id="growthEx" aria-label="종목 선택"></select>
+        </div>
+        <div id="growthBody"></div>
       </div>
       <div class="card">
         <div class="cal-head">
@@ -166,7 +188,8 @@
       </div>
       <div class="card">
         <h2>백업</h2>
-        <p class="muted">기록과 사진은 이 기기 브라우저에 저장됩니다. 가끔 백업해 두세요.</p>
+        <p class="muted">기록과 사진은 이 기기 브라우저에 저장됩니다. 가끔 백업해 두세요. 아이폰에서는 공유 창에서 "파일에 저장"을 고르면 iCloud Drive에 넣을 수 있어요.</p>
+        <p class="muted" id="lastBackupText"></p>
         <div class="row-end">
           <label class="btn file-btn">불러오기<input type="file" id="importFile" accept="application/json" hidden></label>
           <button class="btn primary" id="exportBtn">백업 파일 저장</button>
@@ -185,7 +208,7 @@
   <div id="lightbox" hidden><img alt=""></div>
   <div id="toast" hidden></div>
 
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=11"></script>
   <script src="https://accounts.google.com/gsi/client" async defer onload="onGisLoad()"></script>
 </body>
 </html>
