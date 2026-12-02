@@ -280,7 +280,19 @@ let formPhotos = [];   // Blob[]
 
 const DEFAULT_EQUIP = ['벤치프레스', '인클라인 벤치프레스', '스쿼트', '데드리프트', '레그프레스', '레그 익스텐션', '레그 컬',
   '랫풀다운', '시티드 로우', '바벨 로우', '체스트 프레스', '숄더 프레스', '펙덱 플라이', '케이블 크로스오버',
-  '스미스머신', '덤벨 컬', '트라이셉스 푸시다운', '힙 어브덕션', '트레드밀', '사이클', '로잉머신', '천국의 계단'];
+  '스미스머신', '덤벨 컬', '트라이셉스 푸시다운', '힙 어브덕션', '트레드밀', '사이클', '로잉머신', '천국의 계단',
+  '힙 어덕션', '불가리안 스플릿 스쿼트', '레그 익스텐션(한다리씩)'];
+/* 나중에 기본 목록에 추가한 기구: 이미 목록을 저장해 둔 기기에도 한 번만 넣어 준다 */
+const EQUIP_ADDED = { 2: ['힙 어덕션', '불가리안 스플릿 스쿼트', '레그 익스텐션(한다리씩)'] };
+function migrateEquip() {
+  const ver = +store('equipVer') || 1;
+  if (store('equip')) {
+    const eq = JSON.parse(store('equip'));
+    for (const [v, names] of Object.entries(EQUIP_ADDED)) if (+v > ver) names.forEach(n => { if (!eq.includes(n)) eq.push(n); });
+    store('equip', JSON.stringify(eq));
+  }
+  store('equipVer', String(Math.max(...Object.keys(EQUIP_ADDED).map(Number))));
+}
 const equipList = () => (store('equip') ? JSON.parse(store('equip')) : DEFAULT_EQUIP);
 function renderEquipDatalist() { $('#equipList').innerHTML = equipList().map(e => `<option value="${esc(e)}">`).join(''); }
 
@@ -419,9 +431,12 @@ function showSuggest(input) {
 function hideSuggest(ul) { if (ul) { ul.hidden = true; ul.innerHTML = ''; } acActive = -1; }
 function pickSuggest(li) {
   const input = li.closest('.ac').querySelector('input');
-  input.value = li.dataset.v;
-  hideSuggest(li.parentElement);
   const row = input.closest('.ex-row');
+  /* "레그 익스텐션(한다리씩)"처럼 고르면 이름은 레그 익스텐션, 한쪽씩 켜기 */
+  const parsed = normalizeEx({ name: li.dataset.v, unit: 'kg', sets: [] });
+  input.value = parsed.name;
+  if (parsed.side) { const sc = $('.side-chip', row); sc.classList.add('on'); sc.setAttribute('aria-pressed', 'true'); }
+  hideSuggest(li.parentElement);
   showLastHint(row, true);
   row.querySelector('.s-weight').focus();
 }
@@ -821,12 +836,27 @@ function initTokenClient() {
 }
 window.onGisLoad = () => { initTokenClient(); setBadge(); };
 
+/* 안드로이드 구글 로그인 오류 코드를 알아볼 수 있게 */
+function nativeSignInError(e) {
+  const code = String(e?.code ?? e?.data?.code ?? '').replace(/\D/g, '') || (String(e?.message).match(/\b(\d{1,5})\b/) || [])[1] || '';
+  const why = {
+    10: 'Google Cloud에 Android 클라이언트가 없거나 패키지 이름·SHA-1이 맞지 않아요. 웹 클라이언트와 같은 프로젝트에 Android 유형 클라이언트(패키지 com.workoutlog.app, SHA-1 7D:90:BB:…:58:71)를 만들어 주세요.',
+    12500: 'OAuth 동의 화면 설정이 덜 됐어요. 앱 이름·지원 이메일을 넣고, 테스트 사용자에 로그인할 Gmail을 추가해 주세요.',
+    12501: '로그인을 취소했어요.',
+    7: '인터넷 연결을 확인해 주세요.',
+    8: '구글 서비스 내부 오류예요. 잠시 뒤 다시 시도해 주세요.',
+  }[code];
+  return `${why || e?.message || '알 수 없는 오류'}${code ? ` (오류 코드 ${code})` : ''}`;
+}
+
 /* 반드시 사용자 클릭 안에서 호출해야 팝업이 막히지 않는다 */
 async function requestToken(prompt = '') {
   if (IS_NATIVE) {
     if (!prompt && store('gNative') === '1') { try { return await nativeRefresh(); } catch { /* 로그인 창으로 */ } }
     await nativeInit();
-    const u = await NativeGoogle().signIn();
+    let u;
+    try { u = await NativeGoogle().signIn(); }
+    catch (e) { throw new Error(nativeSignInError(e)); }
     setToken(u.authentication.accessToken, u.authentication.expires_in || 3500);
     store('gNative', '1');
     return;
@@ -1120,6 +1150,7 @@ if ('serviceWorker' in navigator && !IS_NATIVE && /^https?:$/.test(location.prot
 (async function init() {
   db = await openDB();
   await loadAll();
+  migrateEquip();
   renderEquipDatalist();
   $('#sClientId').value = store('gcid') || '';
   $('#sCalId').value = store('gcalId') || '';
